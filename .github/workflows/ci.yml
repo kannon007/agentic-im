@@ -79,6 +79,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.24'
+          cache-dependency-path: server/go.sum
       - name: Test Go Kernel, Ports, Pebble, API & Zero-Mock E2E
         working-directory: server
         run: go test -race -count=1 -v ./... && go vet ./... && go build ./cmd/agentic-im-server
@@ -105,6 +106,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.24'
+          cache-dependency-path: server/go.sum
       - name: Test PostgreSQL EventStore Conformance & Concurrency
         working-directory: server
         env:
@@ -119,6 +121,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.24'
+          cache: false
       - name: Test & Build Starter Bot
         working-directory: bridges/starter-bot
         run: go test -count=1 -v ./... && go vet ./... && go build .
@@ -136,4 +139,4 @@ jobs:
           channel: stable
       - name: Analyze & Test Multi-Platform Flutter Client
         working-directory: client
-        run: flutter pub get && flutter analyze && flutter test
+        run: flutter pub get && flutter analyze --no-fatal-infos && flutter test

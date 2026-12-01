@@ -53,10 +53,10 @@ func (s *LocalArtifactStorage) resolveKey(key string) (string, error) {
 		return "", errors.New("artifact storage is not initialized")
 	}
 	cleanKey := strings.TrimSpace(key)
-	if cleanKey == "" || strings.ContainsRune(cleanKey, '\x00') {
+	if cleanKey == "" || strings.ContainsRune(cleanKey, '\x00') || strings.ContainsRune(cleanKey, '\\') {
 		return "", errors.New("invalid artifact key")
 	}
-	if strings.HasPrefix(cleanKey, "/") || strings.HasPrefix(cleanKey, "\\") {
+	if strings.HasPrefix(cleanKey, "/") {
 		return "", errors.New("invalid artifact key")
 	}
 	relPath := filepath.Clean(filepath.FromSlash(cleanKey))
