@@ -1,0 +1,139 @@
+name: AgenticIM CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  protocol-and-hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate Protocol Schemas & Official AppSpecs
+        run: |
+          python -m pip install --quiet jsonschema
+          python - <<'PY'
+          import glob, json, sys
+          import jsonschema
+
+          schemas = sorted(glob.glob("protocol/*.schema.json"))
+          assert schemas, "no protocol schemas found"
+          for path in schemas:
+              with open(path, "r", encoding="utf-8") as f:
+                  schema = json.load(f)
+              jsonschema.Draft202012Validator.check_schema(schema)
+              print(f"OK schema: {path}")
+
+          with open("protocol/appspec.schema.json", "r", encoding="utf-8") as f:
+              appspec_schema = json.load(f)
+          validator = jsonschema.Draft202012Validator(appspec_schema)
+
+          specs = sorted(glob.glob("apps-registry/*.appspec.json"))
+          assert specs, "no appspec templates found"
+          for path in specs:
+              with open(path, "r", encoding="utf-8") as f:
+                  doc = json.load(f)
+              validator.validate(doc)
+              print(f"OK appspec: {path}")
+          PY
+      - name: Secret & Path Hygiene Audit
+        run: |
+          python - <<'PY'
+          import re, subprocess, sys
+
+          files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          patterns = [
+              ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+              ("openai_key", re.compile(r"\bsk-[A-Za-z0-9]{20,}\b")),
+              ("github_pat", re.compile(r"\bgh[ps]_[A-Za-z0-9]{20,}\b")),
+              ("win_user_path", re.compile(r"[A-Za-z]:\\\\Users\\\\")),
+              ("mac_user_path", re.compile(r"/Users/[A-Za-z0-9_.-]+/")),
+          ]
+          hits = []
+          for path in files:
+              if path.endswith((".png", ".jpg", ".ico", ".jar", ".exe")):
+                  continue
+              try:
+                  with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                      for lineno, line in enumerate(f, 1):
+                          for name, pat in patterns:
+                              if pat.search(line):
+                                  hits.append(f"{path}:{lineno}: {name}")
+              except OSError:
+                  pass
+          if hits:
+              print("\n".join(hits), file=sys.stderr)
+              sys.exit(1)
+          print(f"Hygiene audit passed across {len(files)} tracked files.")
+          PY
+
+  go-server-and-e2e:
+    runs-on: ubuntu-latest
+    needs: protocol-and-hygiene
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - name: Test Go Kernel, Ports, Pebble, API & Zero-Mock E2E
+        working-directory: server
+        run: go test -race -count=1 -v ./... && go vet ./... && go build ./cmd/agentic-im-server
+
+  go-server-postgres:
+    runs-on: ubuntu-latest
+    needs: protocol-and-hygiene
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: openim_test
+          POSTGRES_USER: openim_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U openim_test -d openim_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - name: Test PostgreSQL EventStore Conformance & Concurrency
+        working-directory: server
+        env:
+          OPENIM_TEST_POSTGRES_DSN: postgres://openim_test@127.0.0.1:5432/openim_test?sslmode=disable
+        run: go test -race -count=1 -v ./internal/adapters/postgres/...
+
+  go-bridges:
+    runs-on: ubuntu-latest
+    needs: protocol-and-hygiene
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - name: Test & Build Starter Bot
+        working-directory: bridges/starter-bot
+        run: go test -count=1 -v ./... && go vet ./... && go build .
+      - name: Test & Build Agentic Bridge
+        working-directory: bridges/agentic-bridge
+        run: go test -race -count=1 -v ./... && go vet ./... && go build .
+
+  flutter-client:
+    runs-on: ubuntu-latest
+    needs: protocol-and-hygiene
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Analyze & Test Multi-Platform Flutter Client
+        working-directory: client
+        run: flutter pub get && flutter analyze && flutter test

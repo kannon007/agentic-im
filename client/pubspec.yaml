@@ -1,0 +1,21 @@
+name: open_im_client
+description: "AgenticIM — AI-Native open-source instant messaging client (Pure IM, BYO-Bot & Living Group Apps)."
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.13.7
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.6.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

@@ -1,0 +1,40 @@
+{
+  "runtime": "declarative",
+  "app_id": "secondhand-board",
+  "name": "闲置清单",
+  "icon": "pin",
+  "description": "群主授权的外部 Bot 从群聊中提取在售物品与价格，仅原卖家本人可标为已出，点击卡片定位原对话。",
+  "version": 1,
+  "origin": "imported",
+  "maintainer_bots": ["mac-assistant"],
+  "entity_name": "Listing",
+  "fields": [
+    { "key": "title", "label": "物品名称", "type": "string", "required": true },
+    { "key": "price_cny", "label": "价格(元)", "type": "string", "required": true },
+    { "key": "condition", "label": "成色/说明", "type": "string" },
+    { "key": "status", "label": "状态", "type": "enum", "required": true, "options": ["在售", "已预订", "已出"] }
+  ],
+  "fsm": {
+    "initial": "在售",
+    "states": ["在售", "已预订", "已出"],
+    "transitions": [
+      { "from": "在售", "to": "已预订", "allowed_actors": ["creator", "any_member", "authorized_bot"] },
+      { "from": "已预订", "to": "在售", "allowed_actors": ["creator", "room_admin"] },
+      { "from": "在售", "to": "已出", "allowed_actors": ["creator", "room_admin"] },
+      { "from": "已预订", "to": "已出", "allowed_actors": ["creator", "room_admin"] }
+    ]
+  },
+  "rbac": {
+    "create": ["any_member", "authorized_bot"],
+    "delete": ["creator", "room_admin"]
+  },
+  "authorized_writer_bots": ["mac-assistant"],
+  "bot_hint": "提取出物标题、价格与成色；仅当原卖家本人声明已出时才可调用状态流转。",
+  "surface": {
+    "layout": "list",
+    "group_by_field": "status",
+    "primary_title_field": "title",
+    "badge_fields": ["price_cny", "condition"],
+    "a2ui_card_catalog": ["quick_edit_sheet"]
+  }
+}

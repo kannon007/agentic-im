@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://open-im.dev/protocol/bot-protocol.schema.json",
+  "title": "OpenImBotAndDelegationProtocol",
+  "description": "Location-agnostic open protocol for user-managed Bots (running locally or in cloud) and Scoped User Account Delegation. Human-Only actions (approve_owner_gate, rotate_credentials, remove_member, grant_bot_scope) are hard-enforced server-side and are never declared by callers.",
+  "oneOf": [
+    { "$ref": "#/$defs/BotFrame" },
+    { "$ref": "#/$defs/DelegationFrame" }
+  ],
+  "$defs": {
+    "BotFrame": {
+      "type": "object",
+      "description": "Frame exchanged with an independent user-managed Bot authenticated by its Bot Key.",
+      "required": ["mode", "frame_type", "owner_user_id", "room_id", "bot_id", "hop_count", "payload"],
+      "properties": {
+        "mode": { "const": "bot" },
+        "frame_type": {
+          "type": "string",
+          "enum": ["delivery", "delivery_batch", "backlog_notice", "message", "card", "entity_patch", "draft", "app_propose", "app_upgrade", "app_rollback", "app_action"]
+        },
+        "owner_user_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "room_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "bot_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "delivery_scope": {
+          "type": "string",
+          "enum": ["mention_only", "all_messages"],
+          "default": "mention_only",
+          "description": "Server-enforced room delivery gate protecting group privacy and fan-out bandwidth."
+        },
+        "app_capability": {
+          "type": "string",
+          "enum": ["none", "write_only", "propose", "manage"],
+          "default": "none",
+          "description": "Room-admin assigned Group App permission for this Bot (write_only, propose with cooldown, or autonomous manage)."
+        },
+        "is_mentioned": {
+          "type": "boolean",
+          "description": "Stamped by the server on every pushed delivery so external Bots decide autonomously whether to reply or process quietly."
+        },
+        "is_owner": {
+          "type": "boolean"
+        },
+        "hop_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 6,
+          "description": "Monotonic automation hop counter; server halts loops above 6."
+        },
+        "payload": { "type": "object" }
+      },
+      "additionalProperties": false
+    },
+    "DelegationFrame": {
+      "type": "object",
+      "description": "Frame sent by a scoped personal Agent acting on behalf of a user; reply:all is prohibited and via_agent_id attribution is mandatory and non-disableable.",
+      "required": ["mode", "frame_type", "owner_user_id", "room_id", "via_agent_id", "scopes", "hop_count", "payload"],
+      "properties": {
+        "mode": { "const": "user_delegation" },
+        "frame_type": {
+          "type": "string",
+          "enum": ["delivery", "message", "card", "entity_patch", "draft"]
+        },
+        "owner_user_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "room_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "via_agent_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Mandatory server-stamped attribution for delegated actions; cannot be disabled."
+        },
+        "scopes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["read:messages", "draft:reply", "reply:allowlist"]
+          },
+          "description": "Strict delegation scopes; reply:all is prohibited and Human-Only actions are hard-rejected server-side."
+        },
+        "allowed_room_ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "description": "Explicit room allowlist required for reply:allowlist."
+        },
+        "hop_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 6,
+          "description": "Monotonic automation hop counter; server halts loops above 6."
+        },
+        "payload": { "type": "object" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

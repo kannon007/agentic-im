@@ -1,0 +1,47 @@
+# AgenticIM — Standard .gitignore
+.brain-project.json
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.secret.*
+scratch/
+data/
+*.db
+*.db-shm
+*.db-wal
+.agents/skills/
+.claude/skills/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.iml
+
+# Go Server & CLI Binaries
+bin/
+dist/
+*.exe
+*.out
+coverage.txt
+
+# Flutter & Dart Multi-Platform Build Artifacts
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+pubspec.lock
+client/build/
+client/.dart_tool/
+client/windows/flutter/ephemeral/
+client/linux/flutter/ephemeral/
+client/macos/Flutter/ephemeral/
+client/ios/Flutter/ephemeral/
+client/ios/Pods/
+client/macos/Pods/
+
+# Node / Plugin Tooling
+node_modules/

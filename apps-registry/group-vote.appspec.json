@@ -1,0 +1,36 @@
+{
+  "runtime": "declarative",
+  "app_id": "group-vote",
+  "name": "群投票",
+  "icon": "vote",
+  "description": "在群内发起轻量议题表决或时间地点投票，支持关联原讨论消息并归档结果。",
+  "version": 1,
+  "origin": "imported",
+  "maintainer_bots": ["mac-assistant"],
+  "entity_name": "Poll",
+  "fields": [
+    { "key": "title", "label": "投票议题", "type": "string", "required": true },
+    { "key": "summary", "label": "当前进展", "type": "string" },
+    { "key": "status", "label": "状态", "type": "enum", "required": true, "options": ["进行中", "已截止"] }
+  ],
+  "fsm": {
+    "initial": "进行中",
+    "states": ["进行中", "已截止"],
+    "transitions": [
+      { "from": "进行中", "to": "已截止", "allowed_actors": ["creator", "room_admin", "authorized_bot"] }
+    ]
+  },
+  "rbac": {
+    "create": ["any_member", "authorized_bot"],
+    "delete": ["creator", "room_admin"]
+  },
+  "authorized_writer_bots": ["mac-assistant"],
+  "bot_hint": "从群聊中整理需要表决的投票议题与选项摘要。",
+  "surface": {
+    "layout": "list",
+    "group_by_field": "status",
+    "primary_title_field": "title",
+    "badge_fields": ["summary"],
+    "a2ui_card_catalog": ["decision_card"]
+  }
+}

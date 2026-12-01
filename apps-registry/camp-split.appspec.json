@@ -1,0 +1,38 @@
+{
+  "runtime": "declarative",
+  "app_id": "camp-split",
+  "name": "露营 AA 记账",
+  "icon": "split",
+  "description": "群主授权的外部 Bot 从群聊中提取垫付金额与参与分摊事项，透明追踪待结算与已结清账单。",
+  "version": 1,
+  "origin": "imported",
+  "maintainer_bots": ["mac-assistant"],
+  "entity_name": "Expense",
+  "fields": [
+    { "key": "title", "label": "支出事项", "type": "string", "required": true },
+    { "key": "amount_cny", "label": "金额(元)", "type": "string", "required": true },
+    { "key": "payer", "label": "垫付人", "type": "string" },
+    { "key": "status", "label": "状态", "type": "enum", "required": true, "options": ["待结算", "已结清"] }
+  ],
+  "fsm": {
+    "initial": "待结算",
+    "states": ["待结算", "已结清"],
+    "transitions": [
+      { "from": "待结算", "to": "已结清", "allowed_actors": ["creator", "room_admin", "authorized_bot"] },
+      { "from": "已结清", "to": "待结算", "allowed_actors": ["creator", "room_admin"] }
+    ]
+  },
+  "rbac": {
+    "create": ["any_member", "authorized_bot"],
+    "delete": ["creator", "room_admin"]
+  },
+  "authorized_writer_bots": ["mac-assistant"],
+  "bot_hint": "提取群聊中的 AA 记账、分摊费用与垫付人，忽略普通商品出售消息。",
+  "surface": {
+    "layout": "list",
+    "group_by_field": "status",
+    "primary_title_field": "title",
+    "badge_fields": ["amount_cny", "payer"],
+    "a2ui_card_catalog": ["decision_card"]
+  }
+}

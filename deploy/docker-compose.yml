@@ -1,0 +1,86 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-openim}
+      POSTGRES_USER: ${POSTGRES_USER:-openim}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-openim} -d $${POSTGRES_DB:-openim}"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  agentic-im-server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: ${OPENIM_DOCKER_TARGET:-allinone}
+    image: agentic-im-server:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${OPENIM_PORT:-8090}:8090"
+    environment:
+      OPENIM_ENV: ${OPENIM_ENV:-production}
+      OPENIM_HTTP_ADDR: 0.0.0.0:8090
+      OPENIM_AUTH_SECRET: ${OPENIM_AUTH_SECRET:?set OPENIM_AUTH_SECRET}
+      OPENIM_CORS_ORIGINS: ${OPENIM_CORS_ORIGINS:-*}
+      OPENIM_SEED_DEMO: ${OPENIM_SEED_DEMO:-false}
+      OPENIM_STORE: ${OPENIM_STORE:-postgres}
+      OPENIM_POSTGRES_DSN: ${OPENIM_POSTGRES_DSN:-postgres://${POSTGRES_USER:-openim}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-openim}?sslmode=disable}
+      OPENIM_POSTGRES_SCHEMA: ${OPENIM_POSTGRES_SCHEMA:-}
+      OPENIM_POSTGRES_MAX_CONNS: ${OPENIM_POSTGRES_MAX_CONNS:-25}
+      OPENIM_POSTGRES_MIN_CONNS: ${OPENIM_POSTGRES_MIN_CONNS:-2}
+      OPENIM_PEBBLE_DIR: /data/pebble
+      OPENIM_ARTIFACT_DIR: /data/artifacts
+      OPENIM_CACHE: ${OPENIM_CACHE:-memory}
+      OPENIM_BROKER: ${OPENIM_BROKER:-memory}
+      OPENIM_MAX_HOP_COUNT: ${OPENIM_MAX_HOP_COUNT:-6}
+      OPENIM_TRUST_PROXY: ${OPENIM_TRUST_PROXY:-true}
+      OPENIM_RL_ENABLED: ${OPENIM_RL_ENABLED:-true}
+      OPENIM_RL_RPS: ${OPENIM_RL_RPS:-60}
+      OPENIM_RL_BURST: ${OPENIM_RL_BURST:-120}
+      OPENIM_RL_AUTH_RPS: ${OPENIM_RL_AUTH_RPS:-15}
+      OPENIM_RL_AUTH_BURST: ${OPENIM_RL_AUTH_BURST:-30}
+      OPENIM_RL_WS_FPS: ${OPENIM_RL_WS_FPS:-30}
+    volumes:
+      - pebble_data:/data/pebble
+      - artifacts_data:/data/artifacts
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8090/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["tls"]
+    restart: unless-stopped
+    depends_on:
+      agentic-im-server:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      OPENIM_DOMAIN: ${OPENIM_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile.example:/etc/caddy/Caddyfile:ro
+      - ../client/build/web:/srv/web:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  postgres_data:
+  pebble_data:
+  artifacts_data:
+  caddy_data:
+  caddy_config:

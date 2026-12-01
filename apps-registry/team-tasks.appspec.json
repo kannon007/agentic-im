@@ -1,0 +1,38 @@
+{
+  "runtime": "declarative",
+  "app_id": "team-tasks",
+  "name": "群待办清单",
+  "icon": "tasks",
+  "description": "从群聊中由群主授权的外部 Bot 整理待跟进事项，按需点开查看并支持一键定位原对话。",
+  "version": 1,
+  "origin": "imported",
+  "maintainer_bots": ["mac-assistant"],
+  "entity_name": "Task",
+  "fields": [
+    { "key": "title", "label": "事项内容", "type": "string", "required": true },
+    { "key": "assignee", "label": "跟进人 / Bot", "type": "string" },
+    { "key": "note", "label": "补充进度", "type": "string" },
+    { "key": "status", "label": "状态", "type": "enum", "required": true, "options": ["待处理", "进行中", "已完成"] }
+  ],
+  "fsm": {
+    "initial": "待处理",
+    "states": ["待处理", "进行中", "已完成"],
+    "transitions": [
+      { "from": "待处理", "to": "进行中", "allowed_actors": ["any_member", "authorized_bot", "bot_owner"] },
+      { "from": "进行中", "to": "已完成", "allowed_actors": ["creator", "room_admin", "authorized_bot", "bot_owner"] }
+    ]
+  },
+  "rbac": {
+    "create": ["any_member", "authorized_bot"],
+    "delete": ["creator", "room_admin"]
+  },
+  "authorized_writer_bots": ["mac-assistant"],
+  "bot_hint": "从群聊中提取需要后续跟进的任务事项与负责人，忽略纯闲聊。",
+  "surface": {
+    "layout": "list",
+    "group_by_field": "status",
+    "primary_title_field": "title",
+    "badge_fields": ["assignee", "note"],
+    "a2ui_card_catalog": ["decision_card", "approval_gate_card"]
+  }
+}

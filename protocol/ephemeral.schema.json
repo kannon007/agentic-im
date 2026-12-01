@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://open-im.dev/protocol/ephemeral.schema.json",
+  "title": "EphemeralRuntimeFrame",
+  "description": "Stateless WebSocket ephemeral plane frame (stream, cancel, draft). Never persisted to EventStore.",
+  "type": "object",
+  "required": [
+    "plane",
+    "ephemeral_kind",
+    "room_id",
+    "actor_id",
+    "payload"
+  ],
+  "properties": {
+    "plane": { "const": "ephemeral" },
+    "ephemeral_kind": {
+      "type": "string",
+      "enum": ["stream", "cancel", "draft"]
+    },
+    "room_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "actor_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "stream_id": { "type": ["string", "null"], "maxLength": 64 },
+    "target_bot_id": { "type": ["string", "null"], "maxLength": 64 },
+    "reply_to_seq": { "type": ["integer", "null"], "minimum": 1 },
+    "payload": { "type": "object" }
+  },
+  "additionalProperties": false
+}

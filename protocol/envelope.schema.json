@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://open-im.dev/protocol/envelope.schema.json",
+  "title": "RoomEventEnvelope",
+  "description": "Immutable append-only event envelope shared across clients, the Zero-AI server kernel, and external user Bots.",
+  "type": "object",
+  "required": [
+    "workspace_id",
+    "room_id",
+    "seq",
+    "event_id",
+    "kind",
+    "actor_id",
+    "actor_kind",
+    "hop_count",
+    "created_at_ms",
+    "payload"
+  ],
+  "properties": {
+    "workspace_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "room_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "seq": { "type": "integer", "minimum": 1 },
+    "event_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "chat.message",
+        "chat.reaction",
+        "chat.message_retracted",
+        "agent.task_queued",
+        "a2ui.card_created",
+        "a2ui.card_answered",
+        "app.installed",
+        "app.upgraded",
+        "app.rolled_back",
+        "app.state_patched",
+        "app.state_reverted",
+        "system.notice",
+        "system.circuit_broken"
+      ]
+    },
+    "actor_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "actor_name": { "type": ["string", "null"], "maxLength": 64 },
+    "actor_kind": {
+      "type": "string",
+      "enum": ["human", "bot", "system"]
+    },
+    "via_agent_id": {
+      "type": ["string", "null"],
+      "maxLength": 64,
+      "description": "Set when a human user delegates an action to their personal Agent via Scoped Delegation."
+    },
+    "client_msg_id": { "type": ["string", "null"], "maxLength": 64 },
+    "closes_stream_id": { "type": ["string", "null"], "maxLength": 64 },
+    "mentioned_ids": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "owner_gate": {
+      "type": "string",
+      "enum": ["not_applicable", "owner_verified", "pending_owner_approval", "owner_approved", "owner_rejected"],
+      "default": "not_applicable"
+    },
+    "hop_count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 6,
+      "description": "Monotonic automation TTL counter; kernel halts automated dispatch above max."
+    },
+    "reply_to_seq": {
+      "type": ["integer", "null"],
+      "minimum": 1
+    },
+    "micro_capsule": {
+      "type": ["object", "null"],
+      "properties": {
+        "app_id": { "type": "string" },
+        "entity_id": { "type": "string" },
+        "text": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "created_at_ms": { "type": "integer", "minimum": 0 },
+    "payload": { "type": "object" }
+  },
+  "additionalProperties": false
+}
