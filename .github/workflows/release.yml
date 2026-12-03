@@ -51,7 +51,7 @@ jobs:
           CGO_ENABLED: '0'
         run: |
           set -euo pipefail
-          STAGE="dist/agentic-im-${{ matrix.goos }}-${{ matrix.goarch }}"
+          STAGE="dist/agentic-im-server-${{ matrix.goos }}-${{ matrix.goarch }}"
           mkdir -p "${STAGE}"
 
           (cd server && go build -trimpath -ldflags="-s -w" -o "../${STAGE}/agentic-im-server${{ matrix.ext }}" ./cmd/agentic-im-server)
@@ -63,9 +63,9 @@ jobs:
 
           mkdir -p release-artifacts
           if [ "${{ matrix.archive }}" = "tar.gz" ]; then
-            tar -czf "release-artifacts/agentic-im-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz" -C dist "agentic-im-${{ matrix.goos }}-${{ matrix.goarch }}"
+            tar -czf "release-artifacts/agentic-im-server-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz" -C dist "agentic-im-server-${{ matrix.goos }}-${{ matrix.goarch }}"
           else
-            (cd dist && zip -rq "../release-artifacts/agentic-im-${{ matrix.goos }}-${{ matrix.goarch }}.zip" "agentic-im-${{ matrix.goos }}-${{ matrix.goarch }}")
+            (cd dist && zip -rq "../release-artifacts/agentic-im-server-${{ matrix.goos }}-${{ matrix.goarch }}.zip" "agentic-im-server-${{ matrix.goos }}-${{ matrix.goarch }}")
           fi
 
       - uses: actions/upload-artifact@v4
@@ -97,8 +97,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-artifacts
-          tar -czf release-artifacts/agentic-im-web.tar.gz -C client/build/web .
-          (cd client/build/web && zip -rq ../../../release-artifacts/agentic-im-web.zip .)
+          tar -czf release-artifacts/agentic-im-client-web.tar.gz -C client/build/web .
+          (cd client/build/web && zip -rq ../../../release-artifacts/agentic-im-client-web.zip .)
 
       - uses: actions/upload-artifact@v4
         with:
@@ -130,7 +130,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-artifacts
-          cp client/build/app/outputs/flutter-apk/app-release.apk release-artifacts/agentic-im-android.apk
+          cp client/build/app/outputs/flutter-apk/app-release.apk release-artifacts/agentic-im-client-android.apk
 
       - uses: actions/upload-artifact@v4
         with:
@@ -157,7 +157,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-artifacts
-          (cd client/build/macos/Build/Products/Release && zip -ry "${GITHUB_WORKSPACE}/release-artifacts/agentic-im-macos.zip" *.app)
+          (cd client/build/macos/Build/Products/Release && zip -ry "${GITHUB_WORKSPACE}/release-artifacts/agentic-im-client-macos.zip" *.app)
 
       - uses: actions/upload-artifact@v4
         with:
@@ -186,7 +186,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
-          Compress-Archive -Path client/build/windows/x64/runner/Release/* -DestinationPath release-artifacts/agentic-im-windows-x64.zip -Force
+          Compress-Archive -Path client/build/windows/x64/runner/Release/* -DestinationPath release-artifacts/agentic-im-client-windows-x64.zip -Force
 
       - uses: actions/upload-artifact@v4
         with:
@@ -225,7 +225,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-artifacts
-          tar -czf release-artifacts/agentic-im-linux-x64.tar.gz -C client/build/linux/x64/release/bundle .
+          tar -czf release-artifacts/agentic-im-client-linux-x64.tar.gz -C client/build/linux/x64/release/bundle .
 
       - uses: actions/upload-artifact@v4
         with:
@@ -256,12 +256,17 @@ jobs:
           body: |
             ## Prebuilt Artifacts
 
-            - **Go Binaries** (`agentic-im-server`, `agentic-bridge`, `starter-bot` + canonical `skills/`): Linux (`amd64`/`arm64`), macOS (`amd64`/`arm64`), Windows (`amd64`)
-            - **Prebuilt Web Client** (`agentic-im-web.tar.gz` / `agentic-im-web.zip`): Ready-to-serve Flutter Web UI (no Flutter SDK required)
-            - **Android Client** (`agentic-im-android.apk`): Release APK
-            - **macOS Client** (`agentic-im-macos.zip`): macOS `.app` bundle
-            - **Windows Client** (`agentic-im-windows-x64.zip`): Windows x64 portable bundle
-            - **Linux Client** (`agentic-im-linux-x64.tar.gz`): Linux x64 GTK3 bundle
+            ### Server & Bridges (`agentic-im-server-*`)
+            - **Linux / macOS / Windows**: `agentic-im-server-<os>-<arch>.tar.gz` / `.zip` (includes `agentic-im-server`, `agentic-bridge`, `starter-bot`, and canonical `skills/`)
+
+            ### Clients (`agentic-im-client-*`)
+            - **Web**: `agentic-im-client-web.tar.gz` / `agentic-im-client-web.zip` (ready-to-serve Flutter Web UI, no SDK required)
+            - **Android**: `agentic-im-client-android.apk` (Release APK)
+            - **macOS**: `agentic-im-client-macos.zip` (macOS `.app` bundle)
+            - **Windows**: `agentic-im-client-windows-x64.zip` (Windows x64 portable bundle)
+            - **Linux**: `agentic-im-client-linux-x64.tar.gz` (Linux x64 GTK3 bundle)
+
+            ### Verification
             - **Checksums**: `SHA256SUMS.txt`
 
             ### 30-Second Zero-SDK Quick Start
@@ -269,11 +274,11 @@ jobs:
             ```bash
             # 1. Extract the server binary and prebuilt Web client
             mkdir -p web
-            tar -xzf agentic-im-web.tar.gz -C web
-            tar -xzf agentic-im-linux-amd64.tar.gz
+            tar -xzf agentic-im-client-web.tar.gz -C web
+            tar -xzf agentic-im-server-linux-amd64.tar.gz
 
             # 2. Run AgenticIM with embedded Pebble + built-in Web UI
-            OPENIM_ENV=development OPENIM_WEB_DIR=./web ./agentic-im-linux-amd64/agentic-im-server
+            OPENIM_ENV=development OPENIM_WEB_DIR=./web ./agentic-im-server-linux-amd64/agentic-im-server
 
             # 3. Open http://127.0.0.1:8090 in your browser
             ```
