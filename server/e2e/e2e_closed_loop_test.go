@@ -610,44 +610,63 @@ func TestE2EClosedLoop(t *testing.T) {
 
 	// -------------------------------------------------------------------------
 	// Scenario 3: Chat messages for 闲置 (1350元) & AA (240元) -> starter-bot
-	//             writes structured entities + micro-capsules -> human FSM
+	//             writes structured entities + quoted reply -> human FSM
 	//             transition, Undo, v1->v2 upgrade + rollback, web-context.
 	// -------------------------------------------------------------------------
-	if c, b := doJSON(t, srv.baseURL, http.MethodPost, "/v1/rooms/"+roomID+"/events", aliceTok, map[string]any{
+	cIdle, bIdle := doJSON(t, srv.baseURL, http.MethodPost, "/v1/rooms/"+roomID+"/events", aliceTok, map[string]any{
 		"client_msg_id": "e2e-idle-1350",
 		"text":          "出闲置 HHKB 双模静音键盘 1350元 箱说全",
-	}); c != http.StatusOK {
-		t.Fatalf("post secondhand message failed: %d %s", c, b)
+	})
+	if cIdle != http.StatusOK {
+		t.Fatalf("post secondhand message failed: %d %s", cIdle, bIdle)
 	}
-	if c, b := doJSON(t, srv.baseURL, http.MethodPost, "/v1/rooms/"+roomID+"/events", aliceTok, map[string]any{
+	var idleResp struct {
+		Events []domain.RoomEvent `json:"events"`
+	}
+	_ = json.Unmarshal(bIdle, &idleResp)
+	if len(idleResp.Events) == 0 {
+		t.Fatalf("expected event in secondhand post response: %s", bIdle)
+	}
+	idleSeq := idleResp.Events[0].Seq
+
+	cAA, bAA := doJSON(t, srv.baseURL, http.MethodPost, "/v1/rooms/"+roomID+"/events", aliceTok, map[string]any{
 		"client_msg_id": "e2e-aa-240",
 		"text":          "露营天幕和营地灯我垫付了 240元 大家AA",
-	}); c != http.StatusOK {
-		t.Fatalf("post camp-split message failed: %d %s", c, b)
+	})
+	if cAA != http.StatusOK {
+		t.Fatalf("post camp-split message failed: %d %s", cAA, bAA)
 	}
+	var aaResp struct {
+		Events []domain.RoomEvent `json:"events"`
+	}
+	_ = json.Unmarshal(bAA, &aaResp)
+	if len(aaResp.Events) == 0 {
+		t.Fatalf("expected event in camp-split post response: %s", bAA)
+	}
+	aaSeq := aaResp.Events[0].Seq
 
 	var secondhandEntityID string
 	var campEntityID string
-	waitForCondition(t, 8*time.Second, "starter-bot writes secondhand-board & camp-split entities with micro-capsules", func() bool {
+	waitForCondition(t, 8*time.Second, "starter-bot writes secondhand-board & camp-split entities with quoted replies", func() bool {
 		_, sb := doJSON(t, srv.baseURL, http.MethodGet, "/v1/rooms/"+roomID+"/sync?after=0", meTok, nil)
 		var syncResp domain.RoomSyncResponse
 		if err := json.Unmarshal(sb, &syncResp); err != nil {
 			return false
 		}
-		var hasSHCapsule, hasCSCapsule bool
+		var hasSHReply, hasCSReply bool
 		for _, ev := range syncResp.Events {
-			if ev.Kind == domain.EventAppStatePatched && ev.MicroCapsule != nil && ev.MicroCapsule.Text != "" {
-				if ev.MicroCapsule.AppID == "secondhand-board" {
-					hasSHCapsule = true
+			if ev.Kind == domain.EventChatMessage && ev.ActorKind == domain.ActorBot && ev.ReplyToSeq != nil {
+				if *ev.ReplyToSeq == idleSeq {
+					hasSHReply = true
 				}
-				if ev.MicroCapsule.AppID == "camp-split" {
-					hasCSCapsule = true
+				if *ev.ReplyToSeq == aaSeq {
+					hasCSReply = true
 				}
 			}
 		}
 		shEnts := syncResp.Room.AppEntities["secondhand-board"]
 		csEnts := syncResp.Room.AppEntities["camp-split"]
-		if hasSHCapsule && hasCSCapsule && len(shEnts) == 1 && len(csEnts) == 1 {
+		if hasSHReply && hasCSReply && len(shEnts) == 1 && len(csEnts) == 1 {
 			secondhandEntityID = shEnts[0].EntityID
 			campEntityID = csEnts[0].EntityID
 			return shEnts[0].Fields["price_cny"] == "¥1350" && csEnts[0].Fields["amount_cny"] == "¥240"

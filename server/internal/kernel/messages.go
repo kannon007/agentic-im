@@ -272,7 +272,6 @@ func applyRecallAndEditOverlays(evs, newer []domain.RoomEvent) []domain.RoomEven
 	for i, ev := range evs {
 		if ev.Kind == domain.EventChatMessage {
 			if rec, ok := recalls[ev.Seq]; ok {
-				ev.MicroCapsule = nil
 				p := clonePayload(ev.Payload)
 				p["text"] = ""
 				delete(p, "media")

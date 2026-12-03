@@ -261,35 +261,6 @@ extension AppStoreSync on AppStore {
     }
 
     if (ev.eventKind == EventKind.appStatePatched) {
-      final mc = ev.microCapsule;
-      final ent = ev.rawPayload['entity'];
-      int? sourceSeq;
-      if (ent is Map) {
-        sourceSeq = (ent['source_seq'] as num?)?.toInt();
-        if (sourceSeq == null || sourceSeq <= 0) {
-          final fields = ent['fields'];
-          if (fields is Map) {
-            sourceSeq = (fields['source_seq'] as num?)?.toInt();
-          }
-        }
-      }
-      if (sourceSeq == null || sourceSeq <= 0) {
-        sourceSeq = ev.replyToSeq;
-      }
-      if (mc != null && sourceSeq != null && sourceSeq > 0) {
-        final idx = timeline.indexWhere((m) => m.seq == sourceSeq);
-        if (idx >= 0) {
-          timeline[idx] = timeline[idx].copyWith(
-            microCapsule: mc,
-            capsuleRevoked: false,
-          );
-        } else if (roomId != null && roomId.isNotEmpty) {
-          _pendingMicroCapsules.putIfAbsent(
-            roomId,
-            () => <int, MicroCapsule>{},
-          )[sourceSeq] = mc;
-        }
-      }
       return;
     }
 
@@ -365,16 +336,6 @@ extension AppStoreSync on AppStore {
       }
     }
 
-    final bufferedCapsule = (roomId != null && roomId.isNotEmpty && hydrated.seq > 0)
-        ? _pendingMicroCapsules[roomId]?.remove(hydrated.seq)
-        : null;
-    if (bufferedCapsule != null && hydrated.microCapsule == null) {
-      hydrated = hydrated.copyWith(
-        microCapsule: bufferedCapsule,
-        capsuleRevoked: false,
-      );
-    }
-
     if (hydrated.clientMsgId != null && hydrated.clientMsgId!.isNotEmpty) {
       final optIdx =
           timeline.indexWhere((m) => m.clientMsgId == hydrated.clientMsgId);
@@ -382,10 +343,6 @@ extension AppStoreSync on AppStore {
         final prev = timeline[optIdx];
         timeline[optIdx] = hydrated.copyWith(
           mediaAttachment: hydrated.mediaAttachment ?? prev.mediaAttachment,
-          microCapsule: hydrated.microCapsule ?? prev.microCapsule,
-          capsuleRevoked: hydrated.microCapsule != null
-              ? hydrated.capsuleRevoked
-              : prev.capsuleRevoked,
           reactors: hydrated.reactors.isNotEmpty ? hydrated.reactors : prev.reactors,
         );
         return;

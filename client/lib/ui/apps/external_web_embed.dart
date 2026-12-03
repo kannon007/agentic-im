@@ -3,7 +3,8 @@ import 'package:flutter/material.dart';
 import '../../icons/linear_icons.dart';
 import '../../theme/app_theme.dart';
 import 'external_web_embed_stub.dart'
-    if (dart.library.js_interop) 'external_web_embed_web.dart';
+    if (dart.library.js_interop) 'external_web_embed_web.dart'
+    if (dart.library.io) 'external_web_embed_io.dart';
 
 /// Builds a sanitized URL for an `external_web` sandbox container.
 ///

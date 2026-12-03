@@ -76,15 +76,6 @@
       "type": ["integer", "null"],
       "minimum": 1
     },
-    "micro_capsule": {
-      "type": ["object", "null"],
-      "properties": {
-        "app_id": { "type": "string" },
-        "entity_id": { "type": "string" },
-        "text": { "type": "string" }
-      },
-      "additionalProperties": false
-    },
     "created_at_ms": { "type": "integer", "minimum": 0 },
     "payload": { "type": "object" }
   },

@@ -141,7 +141,8 @@ func (r *Runner) processAppWriteback(ctx context.Context, ev RoomEvent) {
 		return
 	}
 
-	if err := r.upsertAppEntity(ctx, ev.WorkspaceID, ev.RoomID, plan); err != nil {
+	err := r.upsertAppEntity(ctx, ev.WorkspaceID, ev.RoomID, plan)
+	if err != nil {
 		if isConflictErr(err) {
 			// ExpectedVersion == 0 conflict means another authorized Bot already created the entity for source_seq.
 			if plan.ExpectedVersion == 0 {
@@ -152,15 +153,27 @@ func (r *Runner) processAppWriteback(ctx context.Context, ev RoomEvent) {
 				for _, ent := range fresh {
 					if ent.EntityID == plan.Entity.EntityID {
 						plan.ExpectedVersion = ent.Version
-						if retryErr := r.upsertAppEntity(ctx, ev.WorkspaceID, ev.RoomID, plan); retryErr != nil {
-							r.cfg.Logger.Printf("starter-bot entity retry failed app=%s: %v", plan.AppID, retryErr)
-						}
-						return
+						err = r.upsertAppEntity(ctx, ev.WorkspaceID, ev.RoomID, plan)
+						break
 					}
 				}
 			}
 		}
-		r.cfg.Logger.Printf("starter-bot entity writeback failed app=%s: %v", plan.AppID, err)
+		if err != nil {
+			r.cfg.Logger.Printf("starter-bot entity writeback failed app=%s: %v", plan.AppID, err)
+			return
+		}
+	}
+	if strings.TrimSpace(plan.ReplyText) != "" && ev.HopCount < 6 {
+		wsID := ev.WorkspaceID
+		if wsID == "" {
+			wsID = r.cfg.WorkspaceID
+		}
+		if replyErr := r.commitReply(ctx, wsID, ev.RoomID, ev.Seq, ev.HopCount+1, "", plan.ReplyText); replyErr != nil {
+			if !errors.Is(replyErr, context.Canceled) {
+				r.cfg.Logger.Printf("starter-bot writeback reply failed room=%s seq=%d: %v", ev.RoomID, ev.Seq, replyErr)
+			}
+		}
 	}
 }
 
@@ -185,20 +198,23 @@ func (r *Runner) upsertAppEntity(ctx context.Context, workspaceID, roomID string
 		url.PathEscape(plan.AppID),
 	)
 	body := map[string]any{
-		"workspace_id":       workspaceID,
-		"client_msg_id":      fmt.Sprintf("starter-ent-%s-%s-%s-%d", r.cfg.BotID, roomID, plan.AppID, plan.Entity.SourceSeq),
-		"expected_version":   plan.ExpectedVersion,
-		"entity":             plan.Entity,
-		"micro_capsule_text": plan.MicroCapsuleText,
+		"workspace_id":     workspaceID,
+		"client_msg_id":    fmt.Sprintf("starter-ent-%s-%s-%s-%d", r.cfg.BotID, roomID, plan.AppID, plan.Entity.SourceSeq),
+		"expected_version": plan.ExpectedVersion,
+		"entity":           plan.Entity,
 	}
 	return r.doJSON(ctx, http.MethodPost, u, body, nil)
 }
 
 func (r *Runner) commitReply(ctx context.Context, workspaceID, roomID string, replyToSeq int64, hopCount int, streamID, text string) error {
 	u := fmt.Sprintf("%s/v1/rooms/%s/events", r.cfg.ServerURL, url.PathEscape(roomID))
+	clientMsgID := fmt.Sprintf("starter-msg-%s-%s-%d", r.cfg.BotID, roomID, replyToSeq)
+	if streamID == "" {
+		clientMsgID = fmt.Sprintf("starter-app-reply-%s-%s-%d", r.cfg.BotID, roomID, replyToSeq)
+	}
 	body := map[string]any{
 		"workspace_id":     workspaceID,
-		"client_msg_id":    fmt.Sprintf("starter-msg-%s-%s-%d", r.cfg.BotID, roomID, replyToSeq),
+		"client_msg_id":    clientMsgID,
 		"closes_stream_id": streamID,
 		"hop_count":        hopCount,
 		"reply_to_seq":     replyToSeq,

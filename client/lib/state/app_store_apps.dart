@@ -62,20 +62,9 @@ extension AppStoreApps on AppStore {
     );
     nextHistory[appId] = listHist;
 
-    final updatedMessages = List<RoomMessage>.from(r.messages);
-    updatedMessages[mIdx] = m.copyWith(
-      microCapsule: MicroCapsule(
-        appId: appId,
-        entityId: eid,
-        text: '已手动收录到「${app.name}」',
-      ),
-      capsuleRevoked: false,
-    );
-
     rooms[r.roomId] = r.copyWith(
       entities: nextEntities,
       patchHistory: nextHistory,
-      messages: updatedMessages,
     );
     showToast('已收录到「${app.name}」');
     if (liveSyncEnabled) {
@@ -86,7 +75,6 @@ extension AppStoreApps on AppStore {
               appId,
               entity,
               expectedVersion: 0,
-              microCapsuleText: '已手动收录到「${app.name}」',
             )
             .catchError((Object e) {
           showToast('收录同步失败：$e', isWarn: true);
@@ -367,18 +355,9 @@ extension AppStoreApps on AppStore {
 
     final last = hist.removeLast();
     final list = List<AppEntity>.from(r.entities[appId] ?? const []);
-    var messages = List<RoomMessage>.from(r.messages);
 
     if (last.op == 'create') {
       list.removeWhere((e) => e.entityId == last.entityId);
-      if (last.sourceSeq != null) {
-        messages = messages.map((m) {
-          if (m.seq == last.sourceSeq) {
-            return m.copyWith(capsuleRevoked: true);
-          }
-          return m;
-        }).toList();
-      }
       showToast('已撤销最近一条新增记录');
     } else if (last.op == 'transition' && last.prevStatus != null) {
       final idx = list.indexWhere((e) => e.entityId == last.entityId);
@@ -417,57 +396,9 @@ extension AppStoreApps on AppStore {
     rooms[r.roomId] = r.copyWith(
       entities: nextEntities,
       patchHistory: nextHistory,
-      messages: messages,
     );
     if (liveSyncEnabled) {
       unawaited(_apiClient.undoApp(r.roomId, appId));
-    }
-    _emit();
-  }
-
-  void undoCapsuleEntity(String appId, String entityId, int msgSeq) {
-    final r = rooms[activeRoomId];
-    if (r == null) return;
-    final mIdx = r.messages.indexWhere((m) => m.seq == msgSeq);
-    if (mIdx < 0) return;
-    final m = r.messages[mIdx];
-
-    if (actorId != m.actorId && !r.isAdmin(actorId)) {
-      showToast('仅原消息发送者或群主可撤销此收录', isWarn: true);
-      return;
-    }
-
-    final targetId = entityId.isNotEmpty
-        ? entityId
-        : (m.microCapsule?.entityId ?? '');
-    final list = List<AppEntity>.from(r.entities[appId] ?? const []);
-    list.removeWhere(
-      (e) => e.entityId == targetId || (targetId.isEmpty && e.sourceSeq == msgSeq),
-    );
-    final nextEntities = Map<String, List<AppEntity>>.from(r.entities);
-    nextEntities[appId] = list;
-
-    final nextHistory = Map<String, List<AppPatchRecord>>.from(r.patchHistory);
-    nextHistory[appId] = (nextHistory[appId] ?? const [])
-        .where((p) => p.entityId != targetId)
-        .toList();
-
-    final messages = List<RoomMessage>.from(r.messages);
-    messages[mIdx] = m.copyWith(capsuleRevoked: true);
-
-    rooms[r.roomId] = r.copyWith(
-      entities: nextEntities,
-      patchHistory: nextHistory,
-      messages: messages,
-    );
-    showToast('已精准撤销该条收录');
-    if (liveSyncEnabled) {
-      unawaited(
-        _apiClient.undoApp(r.roomId, appId).catchError((Object e) {
-          showToast('撤销同步失败：$e', isWarn: true);
-          unawaited(_syncSingleRoom(r.roomId));
-        }),
-      );
     }
     _emit();
   }

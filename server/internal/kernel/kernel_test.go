@@ -269,11 +269,11 @@ func TestExternalBotAuthorizedAppWriteRBACCASAndUndo(t *testing.T) {
 			EntityID:  "item-x",
 			CreatorID: "u_troll",
 			Fields:    map[string]any{"title": "假商品"},
-		}, "spam"); !errors.Is(err, domain.ErrUnauthorizedBotWriter) {
+		}); !errors.Is(err, domain.ErrUnauthorizedBotWriter) {
 			t.Fatalf("expected ErrUnauthorizedBotWriter, got %v", err)
 		}
 
-		// Authorized bot writes entity + micro-capsule
+		// Authorized bot writes entity
 		ev, err := k.UpsertAppEntityByBot(ctx, "ws_default", "room_market", "secondhand-board", "bot_writer", domain.AppEntity{
 			EntityID:    "item-1",
 			CreatorID:   "u_seller",
@@ -281,12 +281,12 @@ func TestExternalBotAuthorizedAppWriteRBACCASAndUndo(t *testing.T) {
 			Status:      "在售",
 			Fields:      map[string]any{"title": "HHKB 键盘", "price_cny": "¥1350"},
 			SourceSeq:   1,
-		}, "✨ 已收录到「闲置清单」· ¥1350")
+		})
 		if err != nil {
 			t.Fatalf("authorized bot write failed: %v", err)
 		}
-		if ev.MicroCapsule == nil || ev.MicroCapsule.AppID != "secondhand-board" {
-			t.Fatalf("expected micro_capsule on patched event, got %+v", ev)
+		if ev.Kind != domain.EventAppStatePatched || ev.Payload["app_id"] != "secondhand-board" {
+			t.Fatalf("expected app.state_patched event for secondhand-board, got %+v", ev)
 		}
 
 		// CAS version conflict check
@@ -930,7 +930,7 @@ func TestRecallAndEditPermissionsWindowIdempotencyAndSilentUnread(t *testing.T) 
 			t.Fatalf("SaveDelegation: %v", err)
 		}
 
-		// Alice posts msg 1 with media/file_card/micro_capsule and msg 2
+		// Alice posts msg 1 with media/file_card and msg 2
 		ev1, _, err := k.PostChatMessage(ctx, PostMessageInput{
 			WorkspaceID: "ws_default",
 			RoomID:      "room_re",
@@ -1125,7 +1125,7 @@ func TestRecallAndEditPermissionsWindowIdempotencyAndSilentUnread(t *testing.T) 
 			bySeq[ev.Seq] = ev
 		}
 		m1 := bySeq[msg1Seq]
-		if m1.Payload["text"] != "" || m1.Payload["media"] != nil || m1.Payload["file_card"] != nil || m1.MicroCapsule != nil || m1.Payload["recalled"] != true || m1.Payload["recalled_by_name"] != "Alice" {
+		if m1.Payload["text"] != "" || m1.Payload["media"] != nil || m1.Payload["file_card"] != nil || m1.Payload["recalled"] != true || m1.Payload["recalled_by_name"] != "Alice" {
 			t.Fatalf("expected msg1 redacted, got %+v", m1)
 		}
 		m2 := bySeq[msg2Seq]
@@ -1314,10 +1314,10 @@ func TestUndoStackBoundedPerRoom(t *testing.T) {
 
 		for i := 1; i <= total; i++ {
 			if _, err := k.UpsertAppEntityByBot(ctx, wsID, roomID, appID, "bot_ticker", domain.AppEntity{
-				EntityID:  "AAPL",
+				EntityID:  fmt.Sprintf("AAPL-%d", i),
 				CreatorID: "bot_ticker",
 				Fields:    map[string]any{"tick": fmt.Sprintf("tick-%d", i)},
-			}, fmt.Sprintf("tick %d", i)); err != nil {
+			}); err != nil {
 				t.Fatalf("upsert %d: %v", i, err)
 			}
 		}
@@ -1339,8 +1339,8 @@ func TestUndoStackBoundedPerRoom(t *testing.T) {
 			t.Fatalf("SyncRoom: %v", err)
 		}
 		ents := syncResp.Room.AppEntities[appID]
-		if len(ents) != 1 || ents[0].Fields["tick"] != fmt.Sprintf("tick-%d", total-1) {
-			t.Fatalf("expected restored tick-%d, got %+v", total-1, ents)
+		if len(ents) != total-1 || ents[0].Fields["tick"] != fmt.Sprintf("tick-%d", total-1) {
+			t.Fatalf("expected restored tick-%d, got len=%d first=%+v", total-1, len(ents), ents)
 		}
 
 		// Drain the remaining 49 retained undo entries
@@ -1414,7 +1414,7 @@ func TestStateOnlyEntityRefreshDoesNotPolluteEventLog(t *testing.T) {
 			CreatorID: "bot_ticker",
 			Status:    "active",
 			Fields:    map[string]any{"title": "AAPL", "price": "100.00"},
-		}, "")
+		})
 		if err != nil {
 			t.Fatalf("initial entity create: %v", err)
 		}
@@ -1434,7 +1434,7 @@ func TestStateOnlyEntityRefreshDoesNotPolluteEventLog(t *testing.T) {
 		baseUndoLen := len(k.undoStacks[rk])
 		k.undoMu.Unlock()
 
-		// Run 50 silent in-place field refreshes (same entity, same status, empty micro_capsule_text).
+		// Run 50 silent in-place field refreshes (same entity, same status).
 		for i := 1; i <= refreshes; i++ {
 			ev, ent, dedup, err := k.UpsertAppEntity(ctx, UpsertEntityInput{
 				WorkspaceID: wsID,

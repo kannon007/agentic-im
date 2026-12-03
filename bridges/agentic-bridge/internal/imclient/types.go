@@ -32,12 +32,6 @@ const (
 	EventSystemNotice      EventKind = "system.notice"
 )
 
-type MicroCapsule struct {
-	AppID    string `json:"app_id"`
-	EntityID string `json:"entity_id"`
-	Text     string `json:"text"`
-}
-
 type Attachment struct {
 	ArtifactID  string  `json:"artifact_id,omitempty"`
 	MediaKind   string  `json:"media_kind,omitempty"`
@@ -66,7 +60,6 @@ type RoomEvent struct {
 	OwnerGate      string         `json:"owner_gate,omitempty"`
 	HopCount       int            `json:"hop_count"`
 	ReplyToSeq     *int64         `json:"reply_to_seq,omitempty"`
-	MicroCapsule   *MicroCapsule  `json:"micro_capsule,omitempty"`
 	CreatedAtMs    int64          `json:"created_at_ms"`
 	Payload        map[string]any `json:"payload"`
 }
@@ -306,11 +299,10 @@ type BotCardStatus struct {
 }
 
 type UpsertEntityInput struct {
-	WorkspaceID      string    `json:"workspace_id,omitempty"`
-	ClientMsgID      string    `json:"client_msg_id,omitempty"`
-	ExpectedVersion  *int      `json:"expected_version,omitempty"`
-	Entity           AppEntity `json:"entity"`
-	MicroCapsuleText string    `json:"micro_capsule_text,omitempty"`
+	WorkspaceID     string    `json:"workspace_id,omitempty"`
+	ClientMsgID     string    `json:"client_msg_id,omitempty"`
+	ExpectedVersion *int      `json:"expected_version,omitempty"`
+	Entity          AppEntity `json:"entity"`
 }
 
 type UpsertEntityResponse struct {

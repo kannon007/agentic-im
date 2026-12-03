@@ -229,10 +229,10 @@ func BuildSlowStreamChunks(topic string) []string {
 
 // AppWritePlan represents a deterministic starter-bot entity create or state transition.
 type AppWritePlan struct {
-	AppID            string
-	ExpectedVersion  int
-	Entity           AppEntity
-	MicroCapsuleText string
+	AppID           string
+	ExpectedVersion int
+	Entity          AppEntity
+	ReplyText       string
 }
 
 // BuildMentionReply generates a deterministic, zero-AI starter reply for @mention events.
@@ -347,7 +347,7 @@ func matchSecondhand(ev RoomEvent, spec AppSpec, current []AppEntity, text, lowe
 					Fields:      fields,
 					SourceSeq:   ev.Seq,
 				},
-				MicroCapsuleText: fmt.Sprintf("已更新「%s」为已预订", appTitle(spec, "闲置清单")),
+				ReplyText: fmt.Sprintf("已更新「%s」为已预订", appTitle(spec, "闲置清单")),
 			}
 		}
 	}
@@ -381,7 +381,7 @@ func matchSecondhand(ev RoomEvent, spec AppSpec, current []AppEntity, text, lowe
 			},
 			SourceSeq: ev.Seq,
 		},
-		MicroCapsuleText: fmt.Sprintf("已收录到「%s」· %s", appTitle(spec, "闲置清单"), price),
+		ReplyText: fmt.Sprintf("已收录到「%s」· %s", appTitle(spec, "闲置清单"), price),
 	}
 }
 
@@ -402,7 +402,7 @@ func matchCampSplit(ev RoomEvent, spec AppSpec, current []AppEntity, text, lower
 					Fields:      fields,
 					SourceSeq:   ev.Seq,
 				},
-				MicroCapsuleText: fmt.Sprintf("已更新「%s」为已结清", appTitle(spec, "露营 AA 记账")),
+				ReplyText: fmt.Sprintf("已更新「%s」为已结清", appTitle(spec, "露营 AA 记账")),
 			}
 		}
 	}
@@ -432,7 +432,7 @@ func matchCampSplit(ev RoomEvent, spec AppSpec, current []AppEntity, text, lower
 			},
 			SourceSeq: ev.Seq,
 		},
-		MicroCapsuleText: fmt.Sprintf("已记入「%s」· %s", appTitle(spec, "露营 AA 记账"), amount),
+		ReplyText: fmt.Sprintf("已记入「%s」· %s", appTitle(spec, "露营 AA 记账"), amount),
 	}
 }
 
@@ -453,7 +453,7 @@ func matchGroupVote(ev RoomEvent, spec AppSpec, current []AppEntity, text, lower
 					Fields:      fields,
 					SourceSeq:   ev.Seq,
 				},
-				MicroCapsuleText: fmt.Sprintf("已更新「%s」为已截止", appTitle(spec, "群投票")),
+				ReplyText: fmt.Sprintf("已更新「%s」为已截止", appTitle(spec, "群投票")),
 			}
 		}
 	}
@@ -480,7 +480,7 @@ func matchGroupVote(ev RoomEvent, spec AppSpec, current []AppEntity, text, lower
 			},
 			SourceSeq: ev.Seq,
 		},
-		MicroCapsuleText: fmt.Sprintf("已发起「%s」", appTitle(spec, "群投票")),
+		ReplyText: fmt.Sprintf("已发起「%s」", appTitle(spec, "群投票")),
 	}
 }
 
@@ -501,7 +501,7 @@ func matchTeamTasks(ev RoomEvent, spec AppSpec, current []AppEntity, text, lower
 					Fields:      fields,
 					SourceSeq:   ev.Seq,
 				},
-				MicroCapsuleText: fmt.Sprintf("已更新「%s」为已完成", appTitle(spec, "群待办清单")),
+				ReplyText: fmt.Sprintf("已更新「%s」为已完成", appTitle(spec, "群待办清单")),
 			}
 		}
 	}
@@ -522,7 +522,7 @@ func matchTeamTasks(ev RoomEvent, spec AppSpec, current []AppEntity, text, lower
 					Fields:      fields,
 					SourceSeq:   ev.Seq,
 				},
-				MicroCapsuleText: fmt.Sprintf("已更新「%s」为进行中", appTitle(spec, "群待办清单")),
+				ReplyText: fmt.Sprintf("已更新「%s」为进行中", appTitle(spec, "群待办清单")),
 			}
 		}
 	}
@@ -550,7 +550,7 @@ func matchTeamTasks(ev RoomEvent, spec AppSpec, current []AppEntity, text, lower
 			},
 			SourceSeq: ev.Seq,
 		},
-		MicroCapsuleText: fmt.Sprintf("已收录到「%s」", appTitle(spec, "群待办清单")),
+		ReplyText: fmt.Sprintf("已收录到「%s」", appTitle(spec, "群待办清单")),
 	}
 }
 

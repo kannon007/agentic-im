@@ -351,7 +351,6 @@ extension OpenImApiEndpoints on OpenImApiClient {
     AppEntity entity, {
     int? expectedVersion,
     String? clientMsgId,
-    String? microCapsuleText,
   }) async {
     return _request(
       'POST',
@@ -361,7 +360,6 @@ extension OpenImApiEndpoints on OpenImApiClient {
         'client_msg_id': clientMsgId ?? _idGen.next(),
         'expected_version': ?expectedVersion,
         'entity': entity.toJson(),
-        'micro_capsule_text': ?microCapsuleText,
       },
     );
   }

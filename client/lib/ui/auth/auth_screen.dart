@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../../icons/linear_icons.dart';
@@ -24,13 +25,22 @@ class _AuthScreenState extends State<AuthScreen> {
   bool _showInviteCode = false;
   String? _localError;
 
+  final TextEditingController _serverUrlCtrl = TextEditingController();
   final TextEditingController _usernameCtrl = TextEditingController();
   final TextEditingController _displayNameCtrl = TextEditingController();
   final TextEditingController _passwordCtrl = TextEditingController();
   final TextEditingController _inviteCodeCtrl = TextEditingController();
 
   @override
+  void initState() {
+    super.initState();
+    _serverUrlCtrl.text =
+        widget.store.apiClient.baseUrl.replaceAll(RegExp(r'/+$'), '');
+  }
+
+  @override
   void dispose() {
+    _serverUrlCtrl.dispose();
     _usernameCtrl.dispose();
     _displayNameCtrl.dispose();
     _passwordCtrl.dispose();
@@ -47,9 +57,20 @@ class _AuthScreenState extends State<AuthScreen> {
     widget.store.clearAuthError();
   }
 
+  bool _applyServerUrl() {
+    if (kIsWeb) return true;
+    final err = widget.store.updateServerUrl(_serverUrlCtrl.text);
+    if (err != null) {
+      setState(() => _localError = err);
+      return false;
+    }
+    return true;
+  }
+
   Future<void> _submit() async {
     final store = widget.store;
     if (store.authBusy) return;
+    if (!_applyServerUrl()) return;
 
     final username = _usernameCtrl.text.trim();
     final passcode = _passwordCtrl.text;
@@ -398,6 +419,33 @@ class _AuthScreenState extends State<AuthScreen> {
                           ],
                         ],
 
+                        if (!kIsWeb) ...[
+                          const SizedBox(height: 14),
+                          const _FieldLabel('服务器地址'),
+                          const SizedBox(height: 6),
+                          TextField(
+                            controller: _serverUrlCtrl,
+                            enabled: !store.authBusy,
+                            keyboardType: TextInputType.url,
+                            autocorrect: false,
+                            textInputAction: TextInputAction.done,
+                            onSubmitted: (_) => _submit(),
+                            onChanged: (_) {
+                              if (_localError != null) {
+                                setState(() => _localError = null);
+                              }
+                              store.clearAuthError();
+                            },
+                            style: const TextStyle(
+                              fontSize: 14,
+                              color: AppColors.textPrimary,
+                            ),
+                            decoration: _fieldDecoration(
+                              hint: '例如 http://192.168.1.10:8090',
+                            ),
+                          ),
+                        ],
+
                         const SizedBox(height: 20),
                         SizedBox(
                           height: 44,
@@ -465,6 +513,7 @@ class _AuthScreenState extends State<AuthScreen> {
                             onPressed: store.authBusy
                                 ? null
                                 : () {
+                                    if (!_applyServerUrl()) return;
                                     setState(() => _localError = null);
                                     unawaited(
                                       store.quickRegisterBrowserAccount(

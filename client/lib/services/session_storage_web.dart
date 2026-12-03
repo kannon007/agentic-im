@@ -2,6 +2,8 @@ import 'dart:js_interop';
 
 import 'session_storage.dart';
 
+Future<void> initPlatformSessionStorage() async {}
+
 SessionStorage createPlatformSessionStorage() => _WebSessionStorage();
 
 @JS('window.localStorage')

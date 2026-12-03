@@ -189,10 +189,9 @@ func (ts *Toolset) Entries() []ToolEntry {
 						"action":             map[string]any{"type": "string", "enum": []string{"list", "upsert", "transition", "delete"}},
 						"entity_id":          map[string]any{"type": "string"},
 						"status":             map[string]any{"type": "string", "description": "Initial status on upsert or next_status on transition."},
-						"fields":             map[string]any{"type": "object"},
-						"expected_version":   map[string]any{"type": "integer"},
-						"micro_capsule_text": map[string]any{"type": "string"},
-						"source_seq":         map[string]any{"type": "integer"},
+						"fields":           map[string]any{"type": "object"},
+						"expected_version": map[string]any{"type": "integer"},
+						"source_seq":       map[string]any{"type": "integer"},
 					},
 				},
 			},
@@ -680,10 +679,9 @@ func (ts *Toolset) handleRoomApp(ctx context.Context, raw json.RawMessage) (any,
 		Action           string         `json:"action"`
 		EntityID         string         `json:"entity_id"`
 		Status           string         `json:"status"`
-		Fields           map[string]any `json:"fields"`
-		ExpectedVersion  *int           `json:"expected_version"`
-		MicroCapsuleText string         `json:"micro_capsule_text"`
-		SourceSeq        int64          `json:"source_seq"`
+		Fields          map[string]any `json:"fields"`
+		ExpectedVersion *int           `json:"expected_version"`
+		SourceSeq       int64          `json:"source_seq"`
 	}
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return nil, NewToolError("invalid arguments: %v", err)
@@ -731,7 +729,6 @@ func (ts *Toolset) handleRoomApp(ctx context.Context, raw json.RawMessage) (any,
 				Fields:    args.Fields,
 				SourceSeq: args.SourceSeq,
 			},
-			MicroCapsuleText: args.MicroCapsuleText,
 		})
 		if err != nil {
 			return nil, NewToolError("upsert entity failed: %v", err)

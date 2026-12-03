@@ -71,6 +71,23 @@ class _HttpSafeSelectionAreaState extends State<HttpSafeSelectionArea> {
     );
   }
 
+  /// No-op context menu builder used when [HttpSafeSelectionArea.enableContextMenu]
+  /// is `false`. Passing `null` to [SelectionArea.contextMenuBuilder] crashes in
+  /// Flutter's `SelectableRegionState._showToolbar` (which force-unwraps
+  /// `widget.contextMenuBuilder!`) whenever the browser context menu is disabled
+  /// and the user right-clicks a non-bubble area (e.g., an avatar or gutter).
+  Widget _buildDisabledContextMenu(
+    BuildContext context,
+    SelectableRegionState regionState,
+  ) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (regionState.mounted) {
+        regionState.hideToolbar();
+      }
+    });
+    return const SizedBox.shrink();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Actions(
@@ -81,7 +98,9 @@ class _HttpSafeSelectionAreaState extends State<HttpSafeSelectionArea> {
         ),
       },
       child: SelectionArea(
-        contextMenuBuilder: widget.enableContextMenu ? _buildContextMenu : null,
+        contextMenuBuilder: widget.enableContextMenu
+            ? _buildContextMenu
+            : _buildDisabledContextMenu,
         onSelectionChanged: (content) {
           _selectedText = content?.plainText ?? '';
           widget.onSelectionChanged?.call(_selectedText);

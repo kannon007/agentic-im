@@ -47,7 +47,6 @@ CREATE TABLE IF NOT EXISTS room_events (
     owner_gate       TEXT NOT NULL DEFAULT '',
     hop_count        INTEGER NOT NULL DEFAULT 0,
     reply_to_seq     BIGINT,
-    micro_capsule    JSONB,
     created_at_ms    BIGINT NOT NULL,
     payload          JSONB,
     visible          BOOLEAN NOT NULL DEFAULT TRUE,

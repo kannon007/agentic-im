@@ -174,30 +174,6 @@ class A2uiCardData {
   }
 }
 
-class MicroCapsule {
-  const MicroCapsule({
-    required this.appId,
-    required this.entityId,
-    required this.text,
-  });
-
-  final String appId;
-  final String entityId;
-  final String text;
-
-  static String cleanCapsuleText(String raw) {
-    return raw.replaceFirst(RegExp(r'^[✨📋🧾\s]+'), '').trim();
-  }
-
-  factory MicroCapsule.fromJson(Map<String, dynamic> json) {
-    return MicroCapsule(
-      appId: (json['app_id'] as String?) ?? '',
-      entityId: (json['entity_id'] as String?) ?? '',
-      text: cleanCapsuleText((json['text'] as String?) ?? ''),
-    );
-  }
-}
-
 class QuotedMessage {
   const QuotedMessage({
     required this.name,
@@ -419,8 +395,6 @@ class RoomMessage {
     this.fileCard,
     this.mediaAttachment,
     this.imagePreviewLabel,
-    this.microCapsule,
-    this.capsuleRevoked = false,
     this.reactors = const <String, List<String>>{},
     this.card,
     this.a2ui,
@@ -450,8 +424,6 @@ class RoomMessage {
   final FileAttachment? fileCard;
   final MediaAttachment? mediaAttachment;
   final String? imagePreviewLabel;
-  final MicroCapsule? microCapsule;
-  final bool capsuleRevoked;
   final Map<String, List<String>> reactors;
   final A2uiCardData? card;
   final Map<String, dynamic>? a2ui;
@@ -474,7 +446,6 @@ class RoomMessage {
       (viaAgentName == null || viaAgentName!.isEmpty) &&
       !stopped &&
       !recalled &&
-      microCapsule == null &&
       a2ui == null &&
       !reactors.values.any((list) => list.isNotEmpty);
 
@@ -502,8 +473,6 @@ class RoomMessage {
     String? viaAgentName,
     QuotedMessage? quote,
     MediaAttachment? mediaAttachment,
-    MicroCapsule? microCapsule,
-    bool? capsuleRevoked,
     Map<String, List<String>>? reactors,
     A2uiCardData? card,
     Map<String, dynamic>? a2ui,
@@ -535,8 +504,6 @@ class RoomMessage {
       fileCard: clearFileCard ? null : fileCard,
       mediaAttachment: clearMedia ? null : (mediaAttachment ?? this.mediaAttachment),
       imagePreviewLabel: imagePreviewLabel,
-      microCapsule: microCapsule ?? this.microCapsule,
-      capsuleRevoked: capsuleRevoked ?? this.capsuleRevoked,
       reactors: reactors ?? this.reactors,
       card: card ?? this.card,
       a2ui: clearA2ui
@@ -564,7 +531,6 @@ class RoomMessage {
     final viaAgent = json['via_agent_id'] as String?;
     final createdAtMs = (json['created_at_ms'] as num?)?.toInt() ?? 0;
     final payload = (json['payload'] as Map<String, dynamic>?) ?? const {};
-    final mcMap = json['micro_capsule'] as Map<String, dynamic>?;
     final replyToSeq = (json['reply_to_seq'] as num?)?.toInt();
     final isRecalled = (payload['recalled'] as bool?) ?? false;
     final recalledByName = payload['recalled_by_name'] as String?;
@@ -610,7 +576,6 @@ class RoomMessage {
       text: isRecalled ? '' : ((payload['text'] as String?) ?? ''),
       viaAgentName: viaAgent != null && viaAgent.isNotEmpty ? viaAgent : null,
       mediaAttachment: media,
-      microCapsule: mcMap != null ? MicroCapsule.fromJson(mcMap) : null,
       card: msgKind == MessageKind.a2ui
           ? A2uiCardData.fromPayload(payload)
           : null,

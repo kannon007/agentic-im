@@ -3,7 +3,8 @@ import 'dart:typed_data';
 import 'package:flutter/widgets.dart';
 
 import 'web_media_stub.dart'
-    if (dart.library.js_interop) 'web_media_web.dart' as platform;
+    if (dart.library.js_interop) 'web_media_web.dart'
+    if (dart.library.io) 'web_media_io.dart' as platform;
 
 /// A locally picked, dropped, pasted, or recorded media payload.
 class PickedMediaFile {

@@ -1,5 +1,7 @@
 import 'session_storage.dart';
 
+Future<void> initPlatformSessionStorage() async {}
+
 SessionStorage createPlatformSessionStorage() => _MemorySessionStorage();
 
 class _MemorySessionStorage implements SessionStorage {

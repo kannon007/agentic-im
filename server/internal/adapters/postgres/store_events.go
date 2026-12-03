@@ -14,11 +14,11 @@ import (
 
 const eventSelectCols = `workspace_id, room_id, seq, event_id, client_msg_id, closes_stream_id,
 	kind, actor_id, actor_name, actor_kind, via_agent_id, mentioned_ids, owner_gate,
-	hop_count, reply_to_seq, micro_capsule, created_at_ms, payload`
+	hop_count, reply_to_seq, created_at_ms, payload`
 
 func scanRoomEvent(row rowScanner) (domain.RoomEvent, error) {
 	var ev domain.RoomEvent
-	var mentionedRaw, microRaw, payloadRaw []byte
+	var mentionedRaw, payloadRaw []byte
 	var kind, actorKind, ownerGate string
 	err := row.Scan(
 		&ev.WorkspaceID,
@@ -36,7 +36,6 @@ func scanRoomEvent(row rowScanner) (domain.RoomEvent, error) {
 		&ownerGate,
 		&ev.HopCount,
 		&ev.ReplyToSeq,
-		&microRaw,
 		&ev.CreatedAtMs,
 		&payloadRaw,
 	)
@@ -48,9 +47,6 @@ func scanRoomEvent(row rowScanner) (domain.RoomEvent, error) {
 	ev.OwnerGate = domain.OwnerGateStatus(ownerGate)
 	if err := unmarshalOptionalJSON(mentionedRaw, &ev.MentionedIDs); err != nil {
 		return domain.RoomEvent{}, fmt.Errorf("decode mentioned_ids: %w", err)
-	}
-	if err := unmarshalOptionalJSON(microRaw, &ev.MicroCapsule); err != nil {
-		return domain.RoomEvent{}, fmt.Errorf("decode micro_capsule: %w", err)
 	}
 	if err := unmarshalOptionalJSON(payloadRaw, &ev.Payload); err != nil {
 		return domain.RoomEvent{}, fmt.Errorf("decode event payload: %w", err)
@@ -136,10 +132,6 @@ func (s *Store) AppendEvent(ctx context.Context, ev domain.RoomEvent, visible bo
 	if err != nil {
 		return domain.RoomEvent{}, false, err
 	}
-	microRaw, err := marshalJSONNullable(ev.MicroCapsule != nil, ev.MicroCapsule)
-	if err != nil {
-		return domain.RoomEvent{}, false, err
-	}
 	payloadRaw, err := marshalJSONNullable(ev.Payload != nil, ev.Payload)
 	if err != nil {
 		return domain.RoomEvent{}, false, err
@@ -149,16 +141,16 @@ func (s *Store) AppendEvent(ctx context.Context, ev domain.RoomEvent, visible bo
 		INSERT INTO room_events (
 			workspace_id, room_id, seq, event_id, client_msg_id, closes_stream_id,
 			kind, actor_id, actor_name, actor_kind, via_agent_id, mentioned_ids,
-			owner_gate, hop_count, reply_to_seq, micro_capsule, created_at_ms, payload, visible
+			owner_gate, hop_count, reply_to_seq, created_at_ms, payload, visible
 		) VALUES (
 			$1, $2, $3, $4, $5, $6,
 			$7, $8, $9, $10, $11, $12,
-			$13, $14, $15, $16, $17, $18, $19
+			$13, $14, $15, $16, $17, $18
 		)
 	`,
 		ev.WorkspaceID, ev.RoomID, ev.Seq, ev.EventID, ev.ClientMsgID, ev.ClosesStreamID,
 		string(ev.Kind), ev.ActorID, ev.ActorName, string(ev.ActorKind), ev.ViaAgentID, mentionedRaw,
-		string(ev.OwnerGate), ev.HopCount, ev.ReplyToSeq, microRaw, ev.CreatedAtMs, payloadRaw, visible,
+		string(ev.OwnerGate), ev.HopCount, ev.ReplyToSeq, ev.CreatedAtMs, payloadRaw, visible,
 	); err != nil {
 		return domain.RoomEvent{}, false, err
 	}

@@ -385,10 +385,6 @@ func cloneEvent(ev domain.RoomEvent) domain.RoomEvent {
 		v := *ev.ReplyToSeq
 		cp.ReplyToSeq = &v
 	}
-	if ev.MicroCapsule != nil {
-		mc := *ev.MicroCapsule
-		cp.MicroCapsule = &mc
-	}
 	if ev.Payload != nil {
 		cp.Payload = cloneMap(ev.Payload)
 	}

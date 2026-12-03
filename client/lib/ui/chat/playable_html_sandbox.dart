@@ -1,7 +1,8 @@
 import 'package:flutter/widgets.dart';
 
 import 'playable_html_sandbox_stub.dart'
-    if (dart.library.js_interop) 'playable_html_sandbox_web.dart' as platform;
+    if (dart.library.js_interop) 'playable_html_sandbox_web.dart'
+    if (dart.library.io) 'playable_html_sandbox_io.dart' as platform;
 
 @visibleForTesting
 Widget Function({

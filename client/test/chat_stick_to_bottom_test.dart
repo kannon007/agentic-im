@@ -13,9 +13,9 @@ import 'package:open_im_client/ui/chat/chat_stream_view.dart';
 import 'test_fixtures.dart';
 
 void main() {
-  group('Real-time micro-capsule merging & read watermark monotonicity', () {
+  group('Real-time entity patching & read watermark monotonicity', () {
     test(
-      'attaches micro-capsule via reply_to_seq fallback without redundant /sync',
+      'WS app.state_patched with entity updates room entities in memory without redundant /sync',
       () async {
         final httpPaths = <String>[];
         final mockHttp = MockClient((request) async {
@@ -36,17 +36,12 @@ void main() {
           'workspace_id': 'ws_default',
           'room_id': 'room_team_dev',
           'seq': targetSeq + 1,
-          'event_id': 'ev_patch_mc',
+          'event_id': 'ev_patch_entity',
           'kind': 'app.state_patched',
           'actor_id': 'bot_helper',
           'actor_name': '助手',
           'actor_kind': 'bot',
           'reply_to_seq': targetSeq,
-          'micro_capsule': {
-            'app_id': 'team-tasks',
-            'entity_id': 'ent_1',
-            'text': '已记入清单 · 测试条目',
-          },
           'created_at_ms': 1700000100000,
           'payload': {
             'app_id': 'team-tasks',
@@ -64,87 +59,13 @@ void main() {
         await Future<void>.delayed(Duration.zero);
 
         final updatedRoom = store.rooms['room_team_dev']!;
-        final targetMsg =
-            updatedRoom.messages.firstWhere((m) => m.seq == targetSeq);
-        expect(targetMsg.microCapsule?.text, '已记入清单 · 测试条目');
+        final patched = updatedRoom.entities['team-tasks']
+            ?.where((e) => e.entityId == 'ent_1')
+            .firstOrNull;
+        expect(patched, isNotNull);
+        expect(patched!.title, '测试条目');
+        expect(patched.status, '待处理');
         expect(httpPaths, isEmpty);
-      },
-    );
-
-    test(
-      'buffers micro-capsule arriving before optimistic message receives server seq and attaches on promotion',
-      () async {
-        final mockHttp = MockClient((request) async {
-          if (request.url.path.endsWith('/events') &&
-              request.method == 'POST') {
-            final body = jsonDecode(request.body) as Map<String, dynamic>;
-            return http.Response(
-              jsonEncode({
-                'events': [
-                  {
-                    'workspace_id': 'ws_default',
-                    'room_id': 'room_team_dev',
-                    'seq': 399,
-                    'event_id': 'ev_399',
-                    'client_msg_id': body['client_msg_id'],
-                    'kind': 'chat.message',
-                    'actor_id': 'u_me',
-                    'actor_name': '我',
-                    'actor_kind': 'human',
-                    'created_at_ms': 1700000200000,
-                    'payload': {'text': body['text']},
-                  },
-                ],
-              }),
-              200,
-              headers: {'content-type': 'application/json'},
-            );
-          }
-          return http.Response('{}', 200);
-        });
-        final store = createSeededTestStore(
-          apiClient: OpenImApiClient(bearerToken: 'tok', httpClient: mockHttp),
-          liveSyncEnabled: true,
-          initialActiveRoomId: 'room_team_dev',
-        );
-        addTearDown(store.dispose);
-
-        // Simulate app.state_patched arriving slightly ahead of seq=399 landing
-        store.handleWsFrame({
-          'workspace_id': 'ws_default',
-          'room_id': 'room_team_dev',
-          'seq': 400,
-          'event_id': 'ev_400',
-          'kind': 'app.state_patched',
-          'actor_id': 'bot_helper',
-          'actor_name': '助手',
-          'actor_kind': 'bot',
-          'reply_to_seq': 399,
-          'micro_capsule': {
-            'app_id': 'team-tasks',
-            'entity_id': 'ent_399',
-            'text': '已自动收录 · 提前到达胶囊',
-          },
-          'created_at_ms': 1700000201000,
-          'payload': {
-            'app_id': 'team-tasks',
-            'entity_id': 'ent_399',
-            'entity': {
-              'entity_id': 'ent_399',
-              'app_id': 'team-tasks',
-              'status': '待处理',
-              'source_seq': 399,
-              'fields': {'title': '提前到达胶囊'},
-              'version': 1,
-            },
-          },
-        });
-
-        await store.sendMessage('测试抢跑消息', targetRoomId: 'room_team_dev');
-
-        final updatedRoom = store.rooms['room_team_dev']!;
-        final promoted = updatedRoom.messages.firstWhere((m) => m.seq == 399);
-        expect(promoted.microCapsule?.text, '已自动收录 · 提前到达胶囊');
       },
     );
 
@@ -201,9 +122,9 @@ void main() {
     );
   });
 
-  group('ChatStreamView Stick-to-Bottom on in-place micro-capsule mutation', () {
+  group('ChatStreamView Stick-to-Bottom on replies & in-place tail mutations', () {
     testWidgets(
-      'auto-scrolls to keep newly attached micro-capsule visible without refresh',
+      'auto-scrolls on both a new quoted Bot reply and an in-place reaction added to the last message',
       (WidgetTester tester) async {
         final store = createSeededTestStore(initialActiveRoomId: 'room_team_dev');
         addTearDown(store.dispose);
@@ -257,53 +178,70 @@ void main() {
           lessThanOrEqualTo(2.0),
         );
 
-        // Attach a micro-capsule in-place onto the last message (seq=25) via WS
+        // 1) New quoted Bot reply (reply_to_seq = 25) arrives via WS
         store.handleWsFrame({
           'workspace_id': 'ws_default',
           'room_id': 'room_team_dev',
           'seq': 26,
           'event_id': 'ev_26',
-          'kind': 'app.state_patched',
+          'kind': 'chat.message',
           'actor_id': 'bot_helper',
           'actor_name': '助手',
           'actor_kind': 'bot',
           'reply_to_seq': 25,
-          'micro_capsule': {
-            'app_id': 'team-tasks',
-            'entity_id': 'ent_25',
-            'text': '已记入今日点股榜 · 中航西飞 ¥20.20 (-0.15%)',
-          },
           'created_at_ms': 1700000300000,
           'payload': {
-            'app_id': 'team-tasks',
-            'entity_id': 'ent_25',
-            'entity': {
-              'entity_id': 'ent_25',
-              'app_id': 'team-tasks',
-              'status': '待处理',
-              'source_seq': 25,
-              'fields': {'title': '中航西飞'},
-              'version': 1,
-            },
+            'text': '已记入清单：测试条目（待处理）',
           },
         });
 
         await tester.pumpAndSettle();
 
-        final scrollableAfter = tester.state<ScrollableState>(
+        final scrollableAfterReply = tester.state<ScrollableState>(
           find.byType(Scrollable).first,
         );
-        expect(scrollableAfter.position.maxScrollExtent, greaterThan(extentBefore));
+        final extentAfterReply = scrollableAfterReply.position.maxScrollExtent;
+        expect(extentAfterReply, greaterThan(extentBefore));
         expect(
-          (scrollableAfter.position.maxScrollExtent -
-                  scrollableAfter.position.pixels)
+          (extentAfterReply - scrollableAfterReply.position.pixels).abs(),
+          lessThanOrEqualTo(2.0),
+        );
+        expect(find.text('已记入清单：测试条目（待处理）'), findsOneWidget);
+
+        // 2) In-place tail mutation: reaction added to the last message (seq=26) via WS
+        store.handleWsFrame({
+          'workspace_id': 'ws_default',
+          'room_id': 'room_team_dev',
+          'seq': 27,
+          'event_id': 'ev_27',
+          'kind': 'chat.reaction',
+          'actor_id': 'u_alice',
+          'actor_name': '林远',
+          'actor_kind': 'human',
+          'created_at_ms': 1700000305000,
+          'payload': {
+            'target_seq': 26,
+            'emoji': '👍',
+            'action': 'add',
+          },
+        });
+
+        await tester.pumpAndSettle();
+
+        final scrollableAfterReaction = tester.state<ScrollableState>(
+          find.byType(Scrollable).first,
+        );
+        expect(
+          scrollableAfterReaction.position.maxScrollExtent,
+          greaterThan(extentAfterReply),
+        );
+        expect(
+          (scrollableAfterReaction.position.maxScrollExtent -
+                  scrollableAfterReaction.position.pixels)
               .abs(),
           lessThanOrEqualTo(2.0),
         );
-        expect(
-          find.text('已记入今日点股榜 · 中航西飞 ¥20.20 (-0.15%)'),
-          findsOneWidget,
-        );
+        expect(find.text('👍 1'), findsOneWidget);
       },
     );
   });

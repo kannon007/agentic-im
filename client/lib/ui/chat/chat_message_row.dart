@@ -378,14 +378,6 @@ class _MessageRowState extends State<_MessageRow> {
                           ),
                         ),
                       ),
-                    if (m.microCapsule != null)
-                      SelectionContainer.disabled(
-                        child: _MicroCapsuleChip(
-                          store: store,
-                          room: room,
-                          message: m,
-                        ),
-                      ),
                   ],
                 ),
               ),

@@ -125,12 +125,6 @@ const (
 	EventCircuitBroken        EventKind = "system.circuit_broken"
 )
 
-type MicroCapsule struct {
-	AppID    string `json:"app_id"`
-	EntityID string `json:"entity_id"`
-	Text     string `json:"text"`
-}
-
 type RoomEvent struct {
 	WorkspaceID    string          `json:"workspace_id"`
 	RoomID         string          `json:"room_id"`
@@ -147,7 +141,6 @@ type RoomEvent struct {
 	OwnerGate      OwnerGateStatus `json:"owner_gate"`
 	HopCount       int             `json:"hop_count"`
 	ReplyToSeq     *int64          `json:"reply_to_seq,omitempty"`
-	MicroCapsule   *MicroCapsule   `json:"micro_capsule,omitempty"`
 	CreatedAtMs    int64           `json:"created_at_ms"`
 	Payload        map[string]any  `json:"payload"`
 }

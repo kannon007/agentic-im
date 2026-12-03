@@ -306,11 +306,10 @@ func (s *Server) handleUpsertEntity(w http.ResponseWriter, r *http.Request, p au
 	roomID := r.PathValue("roomId")
 	appID := r.PathValue("appId")
 	var req struct {
-		WorkspaceID      string           `json:"workspace_id"`
-		ClientMsgID      string           `json:"client_msg_id"`
-		ExpectedVersion  *int             `json:"expected_version"`
-		Entity           domain.AppEntity `json:"entity"`
-		MicroCapsuleText string           `json:"micro_capsule_text"`
+		WorkspaceID     string           `json:"workspace_id"`
+		ClientMsgID     string           `json:"client_msg_id"`
+		ExpectedVersion *int             `json:"expected_version"`
+		Entity          domain.AppEntity `json:"entity"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -321,15 +320,14 @@ func (s *Server) handleUpsertEntity(w http.ResponseWriter, r *http.Request, p au
 		return
 	}
 	ev, ent, _, err := s.kernel.UpsertAppEntity(r.Context(), kernel.UpsertEntityInput{
-		WorkspaceID:      req.WorkspaceID,
-		RoomID:           roomID,
-		AppID:            appID,
-		ActorID:          p.ActorID,
-		ActorKind:        p.ActorKind,
-		Entity:           req.Entity,
-		ExpectedVersion:  req.ExpectedVersion,
-		MicroCapsuleText: req.MicroCapsuleText,
-		ClientMsgID:      req.ClientMsgID,
+		WorkspaceID:     req.WorkspaceID,
+		RoomID:          roomID,
+		AppID:           appID,
+		ActorID:         p.ActorID,
+		ActorKind:       p.ActorKind,
+		Entity:          req.Entity,
+		ExpectedVersion: req.ExpectedVersion,
+		ClientMsgID:     req.ClientMsgID,
 	})
 	if err != nil {
 		writeErr(w, mapDomainStatus(err), err)

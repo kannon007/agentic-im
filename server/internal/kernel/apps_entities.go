@@ -51,15 +51,14 @@ func (k *Kernel) GetAppEntities(ctx context.Context, wsID, roomID, appID, actorI
 }
 
 type UpsertEntityInput struct {
-	WorkspaceID      string
-	RoomID           string
-	AppID            string
-	ActorID          string
-	ActorKind        domain.ActorKind
-	Entity           domain.AppEntity
-	ExpectedVersion  *int
-	MicroCapsuleText string
-	ClientMsgID      string
+	WorkspaceID     string
+	RoomID          string
+	AppID           string
+	ActorID         string
+	ActorKind       domain.ActorKind
+	Entity          domain.AppEntity
+	ExpectedVersion *int
+	ClientMsgID     string
 }
 
 func (k *Kernel) UpsertAppEntity(ctx context.Context, in UpsertEntityInput) (domain.RoomEvent, domain.AppEntity, bool, error) {
@@ -197,10 +196,10 @@ func (k *Kernel) UpsertAppEntity(ctx context.Context, in UpsertEntityInput) (dom
 	}
 
 	// State-only refresh: silent in-place field update on an existing entity with no
-	// micro-capsule and no FSM status transition. Overwrites Room.AppEntities in O(1)
-	// space and publishes a lightweight Seq=0 real-time event without appending to
-	// EventStore, advancing room.Seq/user_pts, or polluting undoStacks.
-	isStateOnlyRefresh := targetIdx >= 0 && in.MicroCapsuleText == "" && prevStatus == ent.Status
+	// FSM status transition. Overwrites Room.AppEntities in O(1) space and publishes
+	// a lightweight Seq=0 real-time event without appending to EventStore, advancing
+	// room.Seq/user_pts, or polluting undoStacks.
+	isStateOnlyRefresh := targetIdx >= 0 && prevStatus == ent.Status
 	if isStateOnlyRefresh {
 		stateEv := domain.RoomEvent{
 			WorkspaceID: wsID,
@@ -230,14 +229,6 @@ func (k *Kernel) UpsertAppEntity(ctx context.Context, in UpsertEntityInput) (dom
 		return stateEv, ent, false, nil
 	}
 
-	var capsule *domain.MicroCapsule
-	if in.MicroCapsuleText != "" {
-		capsule = &domain.MicroCapsule{
-			AppID:    in.AppID,
-			EntityID: ent.EntityID,
-			Text:     in.MicroCapsuleText,
-		}
-	}
 	var replyTo *int64
 	if ent.SourceSeq > 0 {
 		s := ent.SourceSeq
@@ -245,17 +236,16 @@ func (k *Kernel) UpsertAppEntity(ctx context.Context, in UpsertEntityInput) (dom
 	}
 
 	ev, dedup, err := k.appendAndPublishLocked(ctx, &r, domain.RoomEvent{
-		WorkspaceID:  wsID,
-		RoomID:       in.RoomID,
-		ClientMsgID:  in.ClientMsgID,
-		Kind:         domain.EventAppStatePatched,
-		ActorID:      in.ActorID,
-		ActorName:    memberName(r, in.ActorID),
-		ActorKind:    in.ActorKind,
-		OwnerGate:    domain.GateNotApplicable,
-		HopCount:     1,
-		ReplyToSeq:   replyTo,
-		MicroCapsule: capsule,
+		WorkspaceID: wsID,
+		RoomID:      in.RoomID,
+		ClientMsgID: in.ClientMsgID,
+		Kind:        domain.EventAppStatePatched,
+		ActorID:     in.ActorID,
+		ActorName:   memberName(r, in.ActorID),
+		ActorKind:   in.ActorKind,
+		OwnerGate:   domain.GateNotApplicable,
+		HopCount:    1,
+		ReplyToSeq:  replyTo,
 		Payload: map[string]any{
 			"app_id":    in.AppID,
 			"entity_id": ent.EntityID,
@@ -282,16 +272,14 @@ func (k *Kernel) UpsertAppEntityByBot(
 	ctx context.Context,
 	workspaceID, roomID, appID, botID string,
 	entity domain.AppEntity,
-	microCapsuleText string,
 ) (domain.RoomEvent, error) {
 	ev, _, _, err := k.UpsertAppEntity(ctx, UpsertEntityInput{
-		WorkspaceID:      workspaceID,
-		RoomID:           roomID,
-		AppID:            appID,
-		ActorID:          botID,
-		ActorKind:        domain.ActorBot,
-		Entity:           entity,
-		MicroCapsuleText: microCapsuleText,
+		WorkspaceID: workspaceID,
+		RoomID:      roomID,
+		AppID:       appID,
+		ActorID:     botID,
+		ActorKind:   domain.ActorBot,
+		Entity:      entity,
 	})
 	return ev, err
 }

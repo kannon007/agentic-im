@@ -8,7 +8,7 @@ An unprivileged, zero-dependency pure-Go reference Bot demonstrating the open BY
 - **Zero Platform AI**: Uses deterministic starter heuristics (zero LLM calls, zero model keys) to demonstrate onboarding and Living Group Apps.
 - **Demonstrated Protocol Flows**:
   1. **`@mention` Streaming & `cancel` Interrupt**: Emits stateless `stream` ephemeral frames (`ephemeral.schema.json`) over WebSocket, aborts immediately without committing if a `cancel` frame arrives, or commits `chat.message` with `closes_stream_id` and `hop_count = event.hop_count + 1`.
-  2. **Multi-App CAS Writeback (`all_messages`)**: Inspects authorized declarative Room Apps (`team-tasks`, `secondhand-board`, `camp-split`, `group-vote`), writes structured entities with `expected_version` optimistic locking and `micro_capsule_text`, and skips `external_web` or unauthorized apps.
+  2. **Multi-App CAS Writeback (`all_messages`)**: Inspects authorized declarative Room Apps (`team-tasks`, `secondhand-board`, `camp-split`, `group-vote`), writes structured entities with `expected_version` optimistic locking and posts a concise quoted confirmation reply (`reply_to_seq`), and skips `external_web` or unauthorized apps.
   3. **Backlog-Safe Reconnect (`backlog_notice`)**: On reconnect with large offline gaps, selectively inspects `mentioned_seqs` (fetching targeted `/deliveries` only when needed) instead of replaying the full backlog, and advances `to_seq` via `POST /v1/bots/{botId}/ack`.
 
 ## Running Locally

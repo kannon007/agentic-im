@@ -10,6 +10,24 @@ extension AppStoreAuth on AppStore {
     }
   }
 
+  /// Normalizes and updates the target server URL before authentication.
+  /// Returns a validation error message if invalid, or `null` on success.
+  String? updateServerUrl(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) {
+      return '请输入服务器地址';
+    }
+    final normalized = trimmed.replaceAll(RegExp(r'/+$'), '');
+    if (!isSafeExternalHttpUrl(normalized)) {
+      return '服务器地址须以 http:// 或 https:// 开头';
+    }
+    if (_apiClient.baseUrl != normalized) {
+      _apiClient.baseUrl = normalized;
+      _emit();
+    }
+    return null;
+  }
+
   String _friendlyAuthError(Object err) {
     if (err is OpenImApiException) {
       return err.message;
@@ -336,7 +354,6 @@ extension AppStoreAuth on AppStore {
     _dismissedDraftRooms.clear();
     _roomSummaries.clear();
     _seenClientMsgIds.clear();
-    _pendingMicroCapsules.clear();
     _lastPts = 0;
     multiSelectMode = false;
     selectedMessageSeqs.clear();

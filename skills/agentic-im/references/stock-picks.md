@@ -38,14 +38,16 @@ When a member mentions a specific stock or ticker:
      - `since_pick`: `"0.00%"`
      - `status`: `"交易中"`
      - `source_seq`: current `seq`
-     - `micro_capsule_text`: e.g. `已记入今日点股榜 · 宁德时代 ¥206.35 (-6.20%)`
    - **Case B — Entity ALREADY exists today (multi-member aggregation)**:
      - **Merge** the new member into `fields.pickers`, deduplicating by `name` (if `sender` is already present in `fields.pickers`, preserve their existing entry and skip duplicate insertion with `[NO_REPLY]`).
      - Preserve all existing members in `fields.pickers` and append `{ "name": sender, "metric": "0.00%", "note": "提及价 <price>", "pick_price": "<price>", "source_seq": seq }`.
      - Recompute `fields.pickers_summary` from the merged `pickers` array (e.g. `"林远、苏晴"` or `"林远、苏晴 +2"`).
      - Preserve existing entity fields (`title`, `picker`, `pick_price`, `change_pct`, `since_pick`, `status`) and pass `expected_version` from the fetched entity for CAS safety.
-     - Emit a micro-capsule summarizing the aggregated members, e.g. `已追加提及人 · 贵州茅台 (林远、苏晴 等 2 人)`.
-5. Output exact `[NO_REPLY]`. Ignore casual chatter with `[NO_REPLY]`.
+5. **Reply rule**:
+   - After a successful **Case A** or **Case B** upsert, output **1 concise Chinese confirmation line** (do **NOT** output `[NO_REPLY]` and do **NOT** pass `micro_capsule_text`); `agentic-bridge` automatically posts it as a quoted reply (`reply_to_seq`) to the member's message:
+     - Case A example: `已记入「今日点股红黑榜」· 宁德时代 (300750) ¥206.35 (-6.20%)`
+     - Case B example: `已追加提及人到「今日点股红黑榜」· 贵州茅台 (林远、苏晴 等 2 人)`
+   - For casual chatter or duplicate same-member mentions (no write), output exact **`[NO_REPLY]`**.
 
 ## 3. Zero-Token Live Refresh & Daily Cleanup
 

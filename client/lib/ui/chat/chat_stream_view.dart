@@ -113,9 +113,7 @@ class _ChatStreamViewState extends State<ChatStreamView> {
   bool _didTailMessageMutate(RoomMessage? prev, RoomMessage? next) {
     if (prev == null || next == null) return false;
     if (prev.seq != next.seq) return true;
-    return prev.microCapsule != next.microCapsule ||
-        prev.capsuleRevoked != next.capsuleRevoked ||
-        prev.text != next.text ||
+    return prev.text != next.text ||
         prev.recalled != next.recalled ||
         prev.edited != next.edited ||
         prev.a2ui != next.a2ui ||

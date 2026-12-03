@@ -1,7 +1,8 @@
 import 'dart:convert';
 
 import 'session_storage_stub.dart'
-    if (dart.library.js_interop) 'session_storage_web.dart';
+    if (dart.library.js_interop) 'session_storage_web.dart'
+    if (dart.library.io) 'session_storage_io.dart';
 
 /// Persisted live authentication session snapshot.
 class StoredSession {
@@ -62,5 +63,7 @@ abstract class SessionStorage {
   void save(StoredSession session);
   void clear();
 }
+
+Future<void> initSessionStorage() => initPlatformSessionStorage();
 
 SessionStorage createSessionStorage() => createPlatformSessionStorage();

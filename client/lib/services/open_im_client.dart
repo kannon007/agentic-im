@@ -69,7 +69,7 @@ class OpenImApiClient {
 
   static const String defaultDevBaseUrl = 'http://127.0.0.1:8090';
 
-  final String baseUrl;
+  String baseUrl;
   final String workspaceId;
   final http.Client _http;
   final ClientMsgIdGenerator _idGen;

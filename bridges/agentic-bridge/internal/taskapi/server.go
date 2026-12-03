@@ -390,10 +390,9 @@ func (s *Server) handleUpsertAppEntity(w http.ResponseWriter, r *http.Request, r
 		EntityID         string         `json:"entity_id"`
 		Status           string         `json:"status"`
 		NextStatus       string         `json:"next_status"`
-		Fields           map[string]any `json:"fields"`
-		ExpectedVersion  *int           `json:"expected_version"`
-		MicroCapsuleText string         `json:"micro_capsule_text"`
-		SourceSeq        int64          `json:"source_seq"`
+		Fields          map[string]any `json:"fields"`
+		ExpectedVersion *int           `json:"expected_version"`
+		SourceSeq       int64          `json:"source_seq"`
 		ExpiresAtMs      int64          `json:"expires_at_ms"`
 		ClientMsgID      string         `json:"client_msg_id"`
 	}
@@ -451,7 +450,6 @@ func (s *Server) handleUpsertAppEntity(w http.ResponseWriter, r *http.Request, r
 			SourceSeq:   sourceSeq,
 			ExpiresAtMs: expiresAtMs,
 		},
-		MicroCapsuleText: req.MicroCapsuleText,
 	})
 	if err != nil {
 		writeUpstreamError(w, err)

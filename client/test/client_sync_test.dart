@@ -215,13 +215,16 @@ void main() {
         'actor_kind': 'bot',
         'hop_count': 1,
         'created_at_ms': 1700000005000,
-        'micro_capsule': {
-          'app_id': 'team-tasks',
-          'entity_id': 'tt-1',
-          'text': '由「我的 Mac 助手」更新状态',
-        },
         'payload': {
-          'entity': {'source_seq': 1},
+          'app_id': 'team-tasks',
+          'entity': {
+            'entity_id': 'tt-1',
+            'app_id': 'team-tasks',
+            'status': '进行中',
+            'source_seq': 1,
+            'fields': {'title': '排查登录态超时'},
+            'version': 2,
+          },
         },
       });
 
@@ -231,8 +234,10 @@ void main() {
       expect(afterRoom.unread, beforeUnread);
       expect(afterRoom.messages.any((m) => m.seq == 99), isFalse);
       expect(
-        afterRoom.messages.firstWhere((m) => m.seq == 1).microCapsule?.text,
-        '由「我的 Mac 助手」更新状态',
+        afterRoom.entities['team-tasks']
+            ?.firstWhere((e) => e.entityId == 'tt-1')
+            .status,
+        '进行中',
       );
     });
 

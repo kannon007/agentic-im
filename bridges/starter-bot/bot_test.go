@@ -126,11 +126,10 @@ type postedMessage struct {
 }
 
 type postedEntity struct {
-	AppID            string        `json:"app_id"`
-	ExpectedVersion  int           `json:"expected_version"`
-	ClientMsgID      string        `json:"client_msg_id"`
-	Entity           bot.AppEntity `json:"entity"`
-	MicroCapsuleText string        `json:"micro_capsule_text"`
+	AppID           string        `json:"app_id"`
+	ExpectedVersion int           `json:"expected_version"`
+	ClientMsgID     string        `json:"client_msg_id"`
+	Entity          bot.AppEntity `json:"entity"`
 }
 
 type ackCall struct {
@@ -340,10 +339,9 @@ func newHarnessServer(t *testing.T) *harnessServer {
 		}
 		appID := r.PathValue("appId")
 		var req struct {
-			ClientMsgID      string        `json:"client_msg_id"`
-			ExpectedVersion  int           `json:"expected_version"`
-			Entity           bot.AppEntity `json:"entity"`
-			MicroCapsuleText string        `json:"micro_capsule_text"`
+			ClientMsgID     string        `json:"client_msg_id"`
+			ExpectedVersion int           `json:"expected_version"`
+			Entity          bot.AppEntity `json:"entity"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -369,11 +367,10 @@ func newHarnessServer(t *testing.T) *harnessServer {
 			return
 		}
 		pe := postedEntity{
-			AppID:            appID,
-			ExpectedVersion:  req.ExpectedVersion,
-			ClientMsgID:      req.ClientMsgID,
-			Entity:           req.Entity,
-			MicroCapsuleText: req.MicroCapsuleText,
+			AppID:           appID,
+			ExpectedVersion: req.ExpectedVersion,
+			ClientMsgID:     req.ClientMsgID,
+			Entity:          req.Entity,
 		}
 		h.postedEntities = append(h.postedEntities, pe)
 		h.mu.Unlock()
@@ -773,9 +770,6 @@ func TestStarterBotAllMessagesMultiAppWritebackAndCASRetry(t *testing.T) {
 		select {
 		case pe := <-h.entityCh:
 			gotApps = append(gotApps, pe.AppID)
-			if pe.MicroCapsuleText == "" {
-				t.Fatalf("expected micro_capsule_text for app=%s", pe.AppID)
-			}
 			if pe.Entity.EntityID == "cs-5" {
 				casUpdate = pe
 			}
@@ -793,10 +787,57 @@ func TestStarterBotAllMessagesMultiAppWritebackAndCASRetry(t *testing.T) {
 		t.Fatalf("expected CAS retry to succeed at version=2 with 已结清, got %+v", casUpdate)
 	}
 
-	// Non-mentioned messages must NOT emit chat replies.
+	// Each successful writeback emits a concise quoted confirmation reply (reply_to_seq).
+	gotReplies := make(map[int64]postedMessage, len(samples))
+	for range samples {
+		select {
+		case m := <-h.msgCh:
+			if m.ReplyToSeq == 0 || m.HopCount != 1 || m.Text == "" {
+				t.Fatalf("expected quoted confirmation reply with reply_to_seq and hop_count=1, got %+v", m)
+			}
+			if m.ClosesStreamID != "" {
+				t.Fatalf("expected non-streamed quoted reply for passive writeback, got closes_stream_id=%q", m.ClosesStreamID)
+			}
+			gotReplies[m.ReplyToSeq] = m
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for quoted confirmation replies; got %d/%d", len(gotReplies), len(samples))
+		}
+	}
+	for _, s := range samples {
+		if _, ok := gotReplies[s.seq]; !ok {
+			t.Fatalf("expected quoted confirmation reply for seq=%d (app=%s)", s.seq, s.wantApp)
+		}
+	}
+
+	// Casual chatter with is_mentioned=false and no app match must stay completely silent.
+	h.pushWSJSON(t, map[string]any{
+		"mode":          "bot",
+		"frame_type":    "delivery",
+		"owner_user_id": "u_me",
+		"room_id":       "room_multi",
+		"bot_id":        testBotID,
+		"is_mentioned":  false,
+		"hop_count":     0,
+		"payload": bot.BotDelivery{
+			BotID:       testBotID,
+			RoomID:      "room_multi",
+			IsMentioned: false,
+			Event: bot.RoomEvent{
+				WorkspaceID: "ws_default",
+				RoomID:      "room_multi",
+				Seq:         25,
+				Kind:        bot.EventChatMessage,
+				ActorID:     "u_alice",
+				ActorName:   "Alice",
+				ActorKind:   bot.ActorHuman,
+				HopCount:    0,
+				Payload:     map[string]any{"text": "哈哈哈周末天气真不错"},
+			},
+		},
+	})
 	select {
 	case m := <-h.msgCh:
-		t.Fatalf("did not expect chat reply for is_mentioned=false, got %+v", m)
+		t.Fatalf("did not expect chat reply for casual chatter, got %+v", m)
 	case <-time.After(100 * time.Millisecond):
 	}
 }
@@ -999,6 +1040,14 @@ func TestStarterBotOwnerGateTwoPhaseDeliveryAndLateAppMount(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for late-mounted app writeback")
+	}
+	select {
+	case m := <-h.msgCh:
+		if m.ReplyToSeq != 51 || m.HopCount != 1 || m.Text == "" {
+			t.Fatalf("expected quoted confirmation reply for seq=51, got %+v", m)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for late-mounted app confirmation reply")
 	}
 
 	// 3) Owner approves Owner-Gate -> server delivers IsMentioned=true for seq=50.

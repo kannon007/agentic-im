@@ -231,11 +231,6 @@ AppStore createSeededTestStore({
           dayGroup: '今天',
           text: '帮我把桌面那份合作方案转成 PDF，顺便看看刚刚 PR #48 跑通没',
           timeLabel: '09:42',
-          microCapsule: MicroCapsule(
-            appId: 'personal-todos',
-            entityId: 'pt-2',
-            text: '由「我的 Mac 助手」收录到「交代的事项」',
-          ),
         ),
         RoomMessage(
           seq: 2,
@@ -381,11 +376,6 @@ AppStore createSeededTestStore({
           reactors: {
             '👍': ['u_me', 'u_bob'],
           },
-          microCapsule: MicroCapsule(
-            appId: 'team-tasks',
-            entityId: 'tt-1',
-            text: '由「我的 Mac 助手」收录到「群待办清单」',
-          ),
         ),
         const RoomMessage(
           seq: 2,
@@ -514,11 +504,6 @@ AppStore createSeededTestStore({
           dayGroup: '昨天',
           text: '出九五新 HHKB 双模静音版 1350元 箱说全顺丰包邮，想要的群里说一声',
           timeLabel: '20:15',
-          microCapsule: MicroCapsule(
-            appId: 'secondhand-board',
-            entityId: 'sh-1',
-            text: '由「我的 Mac 助手」收录到「闲置清单」· ¥1350',
-          ),
         ),
         RoomMessage(
           seq: 2,
@@ -544,11 +529,6 @@ AppStore createSeededTestStore({
           dayGroup: '今天',
           text: '刚把露营烧烤食材和炭火买齐了，一共 240 元，晚点大家 AA 一下',
           timeLabel: '09:20',
-          microCapsule: MicroCapsule(
-            appId: 'camp-split',
-            entityId: 'cs-1',
-            text: '由「我的 Mac 助手」收录到「露营 AA 记账」· ¥240',
-          ),
         ),
       ],
     ),

@@ -283,8 +283,6 @@ class AppStore extends ChangeNotifier {
   final Map<String, Map<String, int>> offlineMissedByBot =
       <String, Map<String, int>>{};
   final Set<String> _seenClientMsgIds = <String>{};
-  final Map<String, Map<int, MicroCapsule>> _pendingMicroCapsules =
-      <String, Map<int, MicroCapsule>>{};
 
   int get lastPts => _lastPts;
   int get recoveryCount => _recoveryCount;

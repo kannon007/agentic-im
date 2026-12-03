@@ -1948,4 +1948,69 @@ void main() {
     );
     await tester.pump(const Duration(seconds: 5));
   });
+
+  testWidgets(
+      'Right-clicking a message avatar or non-bubble area on desktop does not crash SelectionArea with a full-screen ErrorWidget',
+      (WidgetTester tester) async {
+    final store = createSeededTestStore();
+    store.rooms['room_team_dev'] = store.rooms['room_team_dev']!.copyWith(
+      members: const ['u_me', 'u_alice'],
+      messages: const [
+        RoomMessage(
+          seq: 1,
+          actorId: 'u_alice',
+          name: 'Alice',
+          kind: MessageKind.human,
+          text: 'AvatarRightClickSafe',
+          timeLabel: '10:06',
+        ),
+      ],
+    );
+    store.selectRoom('room_team_dev');
+    await pumpAtSize(tester, store, const Size(1280, 800));
+
+    final avatarFinder = find.descendant(
+      of: find.byType(ChatStreamView),
+      matching: find.byType(AvatarBadge),
+    );
+    expect(avatarFinder, findsWidgets);
+
+    // Right-click directly on the message sender's avatar (outside the bubble GestureDetector).
+    await tester.tapAt(
+      tester.getCenter(avatarFinder.first),
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(ErrorWidget), findsNothing);
+
+    // Right-click on the sender header name outside the bubble as well.
+    final senderHeaderFinder = find.descendant(
+      of: find.byType(ChatStreamView),
+      matching: find.text('Alice'),
+    );
+    if (senderHeaderFinder.evaluate().isNotEmpty) {
+      await tester.tapAt(
+        tester.getCenter(senderHeaderFinder.first),
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byType(ErrorWidget), findsNothing);
+    }
+
+    // Subsequent right-click on the message bubble still opens the desktop action pill cleanly.
+    final bubbleFinder = find.descendant(
+      of: find.byType(ChatStreamView),
+      matching: find.text('AvatarRightClickSafe'),
+    );
+    await tester.tapAt(
+      tester.getCenter(bubbleFinder),
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(ErrorWidget), findsNothing);
+    expect(find.byKey(const ValueKey('desktop_message_menu_pill')), findsOneWidget);
+  });
 }

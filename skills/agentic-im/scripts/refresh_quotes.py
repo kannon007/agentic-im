@@ -4,7 +4,7 @@
 Reads OPENIM_SERVER_URL, OPENIM_BOT_ID, OPENIM_BOT_KEY from environment,
 fetches active '交易中' entities from stock-picks, batch-queries public
 Tencent quotes (qt.gtimg.cn), and silently upserts changed gains with
-expected_version CAS and empty micro_capsule_text (zero chat spam, zero LLM tokens).
+expected_version CAS (state_only, zero chat spam, zero LLM tokens).
 """
 
 import argparse
@@ -321,7 +321,6 @@ def main():
         payload = {
             "workspace_id": args.workspace,
             "expected_version": ent.get("version", 0),
-            "micro_capsule_text": "",
             "entity": entity_payload,
         }
         try:

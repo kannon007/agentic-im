@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show BrowserContextMenu;
 
 import 'services/open_im_client.dart';
+import 'services/session_storage.dart';
 import 'state/app_store.dart';
 import 'theme/app_theme.dart';
 import 'ui/shell/open_im_shell.dart';
@@ -18,8 +19,9 @@ const String _kEnvDevUser = String.fromEnvironment(
   defaultValue: '',
 );
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await initSessionStorage();
   if (kIsWeb) {
     unawaited(BrowserContextMenu.disableContextMenu());
   }
@@ -62,7 +64,12 @@ class _OpenImAppState extends State<OpenImApp> {
         (Uri.base.scheme == 'http' || Uri.base.scheme == 'https')) {
       serverUrl = Uri.base.origin;
     } else {
-      serverUrl = OpenImApiClient.defaultDevBaseUrl;
+      final savedServerUrl = !kIsWeb
+          ? (createSessionStorage().load()?.serverUrl.trim() ?? '')
+          : '';
+      serverUrl = savedServerUrl.isNotEmpty
+          ? savedServerUrl
+          : OpenImApiClient.defaultDevBaseUrl;
     }
 
     final devUser = (qp['user'] != null && qp['user']!.isNotEmpty)

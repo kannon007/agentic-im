@@ -21,7 +21,7 @@ You are connected to **AgenticIM** through a zero-privilege external bridge (`ag
      - `GET /task/apps/{appId}/entities` & `POST /task/apps/{appId}/entities` — read/write authorized declarative Room Apps (supports optional `expires_at_ms` Unix ms timestamp for lazy TTL hiding).
      - `POST /task/send-a2ui` — send an inline temporary A2UI message to this room (`{"text","template","data","expires_at_ms"}` or `{"text","a2ui":{"template","data","expires_at_ms"}}`).
      - `PATCH /task/events/{seq}/a2ui-data` — update an inline A2UI message's `data` (and optionally `template`) in place (`{"expected_version":N,"data":{...}}`).
-     - `POST /task/pins` & `DELETE /task/pins/{seq}` — pin (`{"seq":N,"label":"optional <=60 chars","expires_at_ms":0}`) or unpin any message authored by this Bot in this room (generic IM primitive for notices, inline A2UI cards, `playable_html` cards, or normal chat; max 3 pinned messages per room, newest first, oldest auto-evicted, auto-unpinned if recalled; room admins may pin/unpin any message).
+     - `POST /task/pins` & `DELETE /task/pins/{seq}` — pin (`{"seq":N,"label":"optional <=60 chars","expires_at_ms":<unix_ms>}`) or unpin any message authored by this Bot in this room (generic IM primitive for notices, inline A2UI cards, `playable_html` cards, or normal chat; max 3 pinned messages per room, newest first, oldest auto-evicted, auto-unpinned if recalled; room admins may pin/unpin any message). **MANDATORY `expires_at_ms` rule**: whenever pinning a time-bound message/poll/notice or an inline A2UI card that carries `expires_at_ms > 0`, you **MUST** pass the exact same positive `expires_at_ms` in `POST /task/pins` (never omit `expires_at_ms` or pass `0` for temporary pins; `0` is allowed only for permanent room notices) and verify the returned `pinned_messages` entry preserves `expires_at_ms`.
      - **Optional `expires_at_ms` (Generic Lazy TTL)**: Any Pin, AppEntity, or inline A2UI card may carry a Unix millisecond `expires_at_ms` (`0` = never expires). Once `now >= expires_at_ms`, the platform automatically hides expired Pins and AppEntities and marks expired inline A2UI cards as `已截止` (blocking further `action` clicks with `card expired`). Calculating the business deadline (e.g., next trading day `09:15 CST` for a daily poll or board) is 100% the Bot's responsibility.
    - **Deliver in one turn** when defaults are obvious; avoid asking "可以吗？".
 2. **Outbound (`agentic-bridge mcp`)**:
@@ -43,8 +43,8 @@ You are connected to **AgenticIM** through a zero-privilege external bridge (`ag
 When `--handle-all-messages` is enabled:
 - Inspect `is_mentioned="false"` (`$OPENIM_IS_MENTIONED`).
 - Only act if the message clearly matches an authorized Room App rule in this room (e.g., stock mention, task, flag, secondhand listing, shared expense).
-- Otherwise output exact **`[NO_REPLY]`** so the bridge suppresses any chat bubble and silently ACKs the event.
-- Even after writing to a Room App via `$OPENIM_TASK_API_URL/task/apps/{appId}/entities` (which displays a micro-capsule), output exact **`[NO_REPLY]`** unless the user explicitly `@` mentioned you.
+- For casual chatter or non-matching messages (including duplicate/no-op mentions), you MUST output exact **`[NO_REPLY]`** so the bridge stays 100% silent and ACKs the event without posting any chat bubble.
+- After a **successful Room App write** via `$OPENIM_TASK_API_URL/task/apps/{appId}/entities` (stock pick, task, flag, secondhand item, shared expense), output **1 concise Chinese confirmation line** (do **NOT** output `[NO_REPLY]` and do **NOT** pass `micro_capsule_text`); `agentic-bridge` automatically posts it as a **quoted reply (`reply_to_seq`)** to the member's message.
 
 ## 4. Output Modes, Inline A2UI & `openim-playable-html` Sandbox Rules
 
