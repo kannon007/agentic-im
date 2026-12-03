@@ -10,30 +10,72 @@ permissions:
   contents: write
 
 jobs:
-  build-go:
-    name: Build Go Binaries (${{ matrix.goos }}/${{ matrix.goarch }})
+  build-server:
+    name: Build Server (linux/${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Cross-compile agentic-im-server (Linux)
+        env:
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+        run: |
+          set -euo pipefail
+          STAGE="dist/agentic-im-server-linux-${{ matrix.goarch }}"
+          mkdir -p "${STAGE}"
+
+          (cd server && go build -trimpath -ldflags="-s -w" -o "../${STAGE}/agentic-im-server" ./cmd/agentic-im-server)
+          (cd bridges/starter-bot && go build -trimpath -ldflags="-s -w" -o "../../${STAGE}/starter-bot" .)
+
+          cp LICENSE README.md README_CN.md .env.example "${STAGE}/"
+
+          mkdir -p release-artifacts
+          tar -czf "release-artifacts/agentic-im-server-linux-${{ matrix.goarch }}.tar.gz" -C dist "agentic-im-server-linux-${{ matrix.goarch }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-linux-${{ matrix.goarch }}
+          path: release-artifacts/*
+
+  build-bridge:
+    name: Build Bridge (${{ matrix.os_label }}/${{ matrix.goarch }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
           - goos: linux
+            os_label: linux
             goarch: amd64
             ext: ""
             archive: tar.gz
           - goos: linux
+            os_label: linux
             goarch: arm64
             ext: ""
             archive: tar.gz
           - goos: darwin
+            os_label: macos
             goarch: amd64
             ext: ""
             archive: tar.gz
           - goos: darwin
+            os_label: macos
             goarch: arm64
             ext: ""
             archive: tar.gz
           - goos: windows
+            os_label: windows
             goarch: amd64
             ext: ".exe"
             archive: zip
@@ -44,33 +86,32 @@ jobs:
         with:
           go-version: '1.24'
 
-      - name: Cross-compile server, agentic-bridge & starter-bot
+      - name: Cross-compile agentic-bridge & starter-bot
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: '0'
         run: |
           set -euo pipefail
-          STAGE="dist/agentic-im-server-${{ matrix.goos }}-${{ matrix.goarch }}"
+          STAGE="dist/agentic-im-bridge-${{ matrix.os_label }}-${{ matrix.goarch }}"
           mkdir -p "${STAGE}"
 
-          (cd server && go build -trimpath -ldflags="-s -w" -o "../${STAGE}/agentic-im-server${{ matrix.ext }}" ./cmd/agentic-im-server)
           (cd bridges/agentic-bridge && go build -trimpath -ldflags="-s -w" -o "../../${STAGE}/agentic-bridge${{ matrix.ext }}" .)
           (cd bridges/starter-bot && go build -trimpath -ldflags="-s -w" -o "../../${STAGE}/starter-bot${{ matrix.ext }}" .)
 
-          cp LICENSE README.md README_CN.md .env.example "${STAGE}/"
+          cp LICENSE README.md README_CN.md "${STAGE}/"
           cp -r skills "${STAGE}/"
 
           mkdir -p release-artifacts
           if [ "${{ matrix.archive }}" = "tar.gz" ]; then
-            tar -czf "release-artifacts/agentic-im-server-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz" -C dist "agentic-im-server-${{ matrix.goos }}-${{ matrix.goarch }}"
+            tar -czf "release-artifacts/agentic-im-bridge-${{ matrix.os_label }}-${{ matrix.goarch }}.tar.gz" -C dist "agentic-im-bridge-${{ matrix.os_label }}-${{ matrix.goarch }}"
           else
-            (cd dist && zip -rq "../release-artifacts/agentic-im-server-${{ matrix.goos }}-${{ matrix.goarch }}.zip" "agentic-im-server-${{ matrix.goos }}-${{ matrix.goarch }}")
+            (cd dist && zip -rq "../release-artifacts/agentic-im-bridge-${{ matrix.os_label }}-${{ matrix.goarch }}.zip" "agentic-im-bridge-${{ matrix.os_label }}-${{ matrix.goarch }}")
           fi
 
       - uses: actions/upload-artifact@v4
         with:
-          name: go-${{ matrix.goos }}-${{ matrix.goarch }}
+          name: bridge-${{ matrix.os_label }}-${{ matrix.goarch }}
           path: release-artifacts/*
 
   build-web:
@@ -234,7 +275,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-go, build-web, build-android, build-macos, build-windows, build-linux]
+    needs: [build-server, build-bridge, build-web, build-android, build-macos, build-windows, build-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -256,8 +297,14 @@ jobs:
           body: |
             ## Prebuilt Artifacts
 
-            ### Server & Bridges (`agentic-im-server-*`)
-            - **Linux / macOS / Windows**: `agentic-im-server-<os>-<arch>.tar.gz` / `.zip` (includes `agentic-im-server`, `agentic-bridge`, `starter-bot`, and canonical `skills/`)
+            ### Server (`agentic-im-server-*`, Linux only)
+            - **Linux**: `agentic-im-server-linux-amd64.tar.gz`, `agentic-im-server-linux-arm64.tar.gz` (includes `agentic-im-server`, `starter-bot`, and `.env.example`)
+
+            ### Agentic Bridge (`agentic-im-bridge-*`, for connecting local Bots)
+            - **Linux**: `agentic-im-bridge-linux-amd64.tar.gz`, `agentic-im-bridge-linux-arm64.tar.gz`
+            - **macOS**: `agentic-im-bridge-macos-amd64.tar.gz`, `agentic-im-bridge-macos-arm64.tar.gz`
+            - **Windows**: `agentic-im-bridge-windows-amd64.zip`
+            (Each includes `agentic-bridge`, `starter-bot`, and canonical `skills/`)
 
             ### Clients (`agentic-im-client-*`)
             - **Web**: `agentic-im-client-web.tar.gz` / `agentic-im-client-web.zip` (ready-to-serve Flutter Web UI, no SDK required)
