@@ -52,14 +52,14 @@ jobs:
         run: |
           set -euo pipefail
           STAGE="dist/agentic-im-${{ matrix.goos }}-${{ matrix.goarch }}"
-          mkdir -p "${STAGE}/bridges"
+          mkdir -p "${STAGE}"
 
           (cd server && go build -trimpath -ldflags="-s -w" -o "../${STAGE}/agentic-im-server${{ matrix.ext }}" ./cmd/agentic-im-server)
           (cd bridges/agentic-bridge && go build -trimpath -ldflags="-s -w" -o "../../${STAGE}/agentic-bridge${{ matrix.ext }}" .)
           (cd bridges/starter-bot && go build -trimpath -ldflags="-s -w" -o "../../${STAGE}/starter-bot${{ matrix.ext }}" .)
 
           cp LICENSE README.md README_CN.md .env.example "${STAGE}/"
-          cp -r bridges/skills "${STAGE}/bridges/"
+          cp -r skills "${STAGE}/"
 
           mkdir -p release-artifacts
           if [ "${{ matrix.archive }}" = "tar.gz" ]; then
@@ -129,7 +129,7 @@ jobs:
           body: |
             ## Prebuilt Artifacts
 
-            - **Go Binaries** (`agentic-im-server`, `agentic-bridge`, `starter-bot` + canonical `bridges/skills/`): Linux (`amd64`/`arm64`), macOS (`amd64`/`arm64`), Windows (`amd64`)
+            - **Go Binaries** (`agentic-im-server`, `agentic-bridge`, `starter-bot` + canonical `skills/`): Linux (`amd64`/`arm64`), macOS (`amd64`/`arm64`), Windows (`amd64`)
             - **Prebuilt Web Client** (`agentic-im-web.tar.gz` / `agentic-im-web.zip`): Ready-to-serve Flutter Web UI (no Flutter SDK required)
             - **Checksums**: `SHA256SUMS.txt`
 

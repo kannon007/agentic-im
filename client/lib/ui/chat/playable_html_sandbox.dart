@@ -3,18 +3,41 @@ import 'package:flutter/widgets.dart';
 import 'playable_html_sandbox_stub.dart'
     if (dart.library.js_interop) 'playable_html_sandbox_web.dart' as platform;
 
+@visibleForTesting
+Widget Function({
+  String? htmlContent,
+  String? sourceUrl,
+  required String title,
+  void Function(String text)? onDraftShare,
+})? debugPlayableHtmlPlayerBuilder;
+
 /// Renders the interactive HTML artifact ([htmlContent]) or web URL
 /// ([sourceUrl]) inside an isolated sandbox dialog on Web.
+///
+/// Optionally listens for generic `{type: 'openim:draft', text: '...'}`
+/// `postMessage` events and forwards validated draft strings to [onDraftShare].
 Widget buildPlayableHtmlPlayer({
   String? htmlContent,
   String? sourceUrl,
   required String title,
-}) =>
-    platform.buildPlayableHtmlPlayerImpl(
+  void Function(String text)? onDraftShare,
+}) {
+  final override = debugPlayableHtmlPlayerBuilder;
+  if (override != null) {
+    return override(
       htmlContent: htmlContent,
       sourceUrl: sourceUrl,
       title: title,
+      onDraftShare: onDraftShare,
     );
+  }
+  return platform.buildPlayableHtmlPlayerImpl(
+    htmlContent: htmlContent,
+    sourceUrl: sourceUrl,
+    title: title,
+    onDraftShare: onDraftShare,
+  );
+}
 
 /// Opens [htmlContent] inside an isolated sandbox wrapper in a new browser tab.
 bool openPlayableHtmlInBrowserTab({

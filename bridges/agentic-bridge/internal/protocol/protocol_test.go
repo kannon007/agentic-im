@@ -60,6 +60,7 @@ func TestBuildTurnPromptAndFitArgvPrompt(t *testing.T) {
 		SenderID:     "u_alice",
 		SenderName:   "Alice",
 		IsOwner:      false,
+		IsMentioned:  true,
 		UserMessage:  "看下这张图",
 		ReplyAncestors: []imclient.RoomEvent{
 			{Seq: 40, ActorID: "u_me", ActorName: "Me", Payload: map[string]any{"text": "之前报过错"}},
@@ -80,12 +81,26 @@ func TestBuildTurnPromptAndFitArgvPrompt(t *testing.T) {
 		"<open_im_room_apps>",
 		"<open_im_task_api>",
 		`is_owner="false"`,
+		`is_mentioned="true"`,
 		`room_id="room_dev"`,
 		"看下这张图",
 	} {
 		if !strings.Contains(p, want) {
 			t.Fatalf("prompt missing %q:\n%s", want, p)
 		}
+	}
+
+	unmentioned := protocol.BuildTurnPrompt(protocol.TurnContext{
+		WorkspaceID: "ws_default",
+		RoomID:      "room_dev",
+		Seq:         43,
+		SenderID:    "u_bob",
+		IsOwner:     false,
+		IsMentioned: false,
+		UserMessage: "随便聊聊",
+	})
+	if !strings.Contains(unmentioned, `is_mentioned="false"`) {
+		t.Fatalf("expected is_mentioned=\"false\" in prompt:\n%s", unmentioned)
 	}
 
 	// Huge skill content should truncate gracefully for argv limits while preserving <open_im_message> and valid UTF-8.
@@ -155,5 +170,116 @@ func TestParseAgentOutputModesAndSecurity(t *testing.T) {
 	// Traversal must fail
 	if _, ok := protocol.ResolveSafeOutputFile(dir, "../secret.txt"); ok {
 		t.Fatalf("expected path traversal to be rejected")
+	}
+}
+
+func TestParseAgentOutputOpenIMA2UI(t *testing.T) {
+	// 1. Valid openim-a2ui block with surrounding prose
+	out := "请点击下方按钮更新状态：\n```openim-a2ui\n{\"template\":{\"type\":\"Column\",\"children\":[{\"type\":\"Text\",\"text\":\"{{$.summary}}\"},{\"type\":\"Button\",\"label\":\"确认\",\"action\":{\"type\":\"bot_action\",\"name\":\"confirm\",\"payload\":{\"step\":1}}}]},\"data\":{\"summary\":\"待确认\"}}\n```\n如需修改可随时再次点击。"
+	parsed := protocol.ParseAgentOutput(out, "")
+	if parsed.Kind != protocol.ReplyA2UI {
+		t.Fatalf("expected ReplyA2UI, got %+v", parsed)
+	}
+	wantCaption := "请点击下方按钮更新状态：\n\n如需修改可随时再次点击。"
+	if parsed.Caption != wantCaption {
+		t.Fatalf("unexpected caption: got %q, want %q", parsed.Caption, wantCaption)
+	}
+	tpl, ok := parsed.A2UI["template"].(map[string]any)
+	if !ok || tpl["type"] != "Column" {
+		t.Fatalf("unexpected a2ui template: %+v", parsed.A2UI)
+	}
+	data, ok := parsed.A2UI["data"].(map[string]any)
+	if !ok || data["summary"] != "待确认" {
+		t.Fatalf("unexpected a2ui data: %+v", parsed.A2UI)
+	}
+
+	// 2. Valid openim-a2ui block without prose or data (data defaults to empty object)
+	bare := "```openim-a2ui\n{\"template\":{\"type\":\"Text\",\"text\":\"hello\"}}\n```"
+	pBare := protocol.ParseAgentOutput(bare, "")
+	if pBare.Kind != protocol.ReplyA2UI || pBare.Caption != "" {
+		t.Fatalf("unexpected bare openim-a2ui parse: %+v", pBare)
+	}
+	bareData, ok := pBare.A2UI["data"].(map[string]any)
+	if !ok || len(bareData) != 0 {
+		t.Fatalf("expected empty data map, got %+v", pBare.A2UI["data"])
+	}
+
+	// 3. Malformed JSON, missing template, or non-object data fall back safely to plain text
+	for _, bad := range []string{
+		"```openim-a2ui\n{not-json\n```",
+		"```openim-a2ui\n{\"data\":{\"a\":1}}\n```",
+		"```openim-a2ui\n{\"template\":{},\"data\":{}}\n```",
+		"```openim-a2ui\n{\"template\":{\"type\":\"Text\"},\"data\":[\"bad\"]}\n```",
+	} {
+		pBad := protocol.ParseAgentOutput(bad, "")
+		if pBad.Kind != protocol.ReplyText {
+			t.Fatalf("expected invalid openim-a2ui %q to fall back to ReplyText, got %+v", bad, pBad)
+		}
+	}
+}
+
+func TestBuildTurnPromptA2UIAction(t *testing.T) {
+	targetSeq := int64(42)
+	p := protocol.BuildTurnPrompt(protocol.TurnContext{
+		SkillContent: "Follow zero-trust rules.",
+		WorkspaceID:  "ws_default",
+		RoomID:       "room_dev",
+		RoomName:     "研发群",
+		Seq:          45,
+		EventKind:    imclient.EventA2UIMessageAction,
+		ReplyToSeq:   &targetSeq,
+		SenderID:     "u_alice",
+		SenderName:   "Alice",
+		IsOwner:      false,
+		IsMentioned:  false,
+		EventPayload: map[string]any{
+			"target_seq":   float64(42),
+			"action":       "toggle_item",
+			"a2ui_version": float64(3),
+			"payload":      map[string]any{"item_id": "item_a"},
+			"current_data": map[string]any{"count": 2},
+		},
+		TaskAPIURL: "http://127.0.0.1:54321",
+		TaskToken:  "tok_1",
+	})
+
+	for _, want := range []string{
+		`<open_im_a2ui_current_data target_seq="42" a2ui_version="3">`,
+		`{"count":2}`,
+		`<open_im_a2ui_action target_seq="42" action="toggle_item" actor_id="u_alice" actor="Alice" a2ui_version="3"`,
+		`is_owner="false"`,
+		`{"item_id":"item_a"}`,
+		"</open_im_a2ui_action>",
+		"POST http://127.0.0.1:54321/task/send-a2ui",
+		"PATCH http://127.0.0.1:54321/task/events/42/a2ui-data",
+		"[NO_REPLY]",
+	} {
+		if !strings.Contains(p, want) {
+			t.Fatalf("a2ui action prompt missing %q:\n%s", want, p)
+		}
+	}
+	if strings.Contains(p, "<open_im_message ") {
+		t.Fatalf("did not expect <open_im_message> for a2ui.message_action:\n%s", p)
+	}
+
+	// ReplyToSeq fallback + FitArgvPrompt preservation when skill content is huge and TaskAPIURL is empty.
+	huge := protocol.BuildTurnPrompt(protocol.TurnContext{
+		SkillContent: strings.Repeat("长技能文档内容。", 3000),
+		RoomID:       "room_dev",
+		Seq:          46,
+		EventKind:    imclient.EventA2UIMessageAction,
+		ReplyToSeq:   &targetSeq,
+		SenderID:     "u_bob",
+		EventPayload: map[string]any{
+			"action":  "refresh",
+			"version": 1,
+		},
+	})
+	fitted := protocol.FitArgvPrompt(huge, 1200)
+	if len(fitted) > 1200 || !utf8.ValidString(fitted) {
+		t.Fatalf("FitArgvPrompt produced invalid or oversized output: len=%d", len(fitted))
+	}
+	if !strings.Contains(fitted, `<open_im_a2ui_action target_seq="42" action="refresh" actor_id="u_bob" actor="u_bob" a2ui_version="1"`) {
+		t.Fatalf("FitArgvPrompt dropped <open_im_a2ui_action>:\n%s", fitted)
 	}
 }

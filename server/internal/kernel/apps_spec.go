@@ -4,12 +4,181 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/kannon007/agentic-im/server/internal/domain"
 )
+
+const (
+	maxUndoStackPerRoom  = 50
+	maxA2UITemplateDepth = 8
+	maxA2UITemplateNodes = 64
+	maxAppEntityBytes    = 64 << 10
+)
+
+var allowedA2UIComponents = map[string]struct{}{
+	"Column":       {},
+	"Row":          {},
+	"Wrap":         {},
+	"Expandable":   {},
+	"Repeat":       {},
+	"Text":         {},
+	"Badge":        {},
+	"Progress":     {},
+	"KeyValue":     {},
+	"Divider":      {},
+	"JumpLink":     {},
+	"ExternalLink": {},
+	"Button":       {},
+}
+
+func validateA2UITemplate(node map[string]any) error {
+	count := 0
+	return validateA2UINode(node, 1, &count)
+}
+
+var disallowedA2UIURLSchemes = []string{
+	"javascript:",
+	"data:",
+	"file:",
+	"vbscript:",
+	"blob:",
+}
+
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateA2UIURL(nodeType, field string, rawURL any) error {
+	urlStr, ok := rawURL.(string)
+	if !ok {
+		return fmt.Errorf("a2ui node %q field %q must be a string", nodeType, field)
+	}
+	if hasControlChar(urlStr) {
+		return fmt.Errorf("%w: control character in %s %s", domain.ErrInvalidExternalURL, nodeType, field)
+	}
+	trimmed := strings.TrimSpace(urlStr)
+	if trimmed == "" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "{{") && strings.HasSuffix(trimmed, "}}") {
+		inner := strings.TrimSpace(trimmed[2 : len(trimmed)-2])
+		if inner == "" || strings.ContainsAny(inner, "{}") {
+			return fmt.Errorf("%w: invalid url template expression in %s", domain.ErrInvalidExternalURL, nodeType)
+		}
+		innerCompact := strings.ToLower(strings.Join(strings.Fields(inner), ""))
+		for _, bad := range disallowedA2UIURLSchemes {
+			if strings.Contains(innerCompact, bad) {
+				return fmt.Errorf("%w: disallowed url scheme in %s", domain.ErrInvalidExternalURL, nodeType)
+			}
+		}
+		if strings.Contains(inner, ":") {
+			return fmt.Errorf("%w: invalid url template expression in %s", domain.ErrInvalidExternalURL, nodeType)
+		}
+		return nil
+	}
+	lower := strings.ToLower(trimmed)
+	for _, bad := range disallowedA2UIURLSchemes {
+		if strings.HasPrefix(lower, bad) {
+			return fmt.Errorf("%w: disallowed url scheme in %s", domain.ErrInvalidExternalURL, nodeType)
+		}
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
+		return fmt.Errorf("%w: invalid url in %s", domain.ErrInvalidExternalURL, nodeType)
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("%w: disallowed url scheme %q in %s", domain.ErrInvalidExternalURL, parsed.Scheme, nodeType)
+	}
+	return nil
+}
+
+func validateA2UINode(node map[string]any, depth int, nodeCount *int) error {
+	if node == nil {
+		return fmt.Errorf("a2ui item_template node cannot be nil")
+	}
+	if depth > maxA2UITemplateDepth {
+		return fmt.Errorf("a2ui item_template exceeds max depth %d", maxA2UITemplateDepth)
+	}
+	*nodeCount++
+	if *nodeCount > maxA2UITemplateNodes {
+		return fmt.Errorf("a2ui item_template exceeds max node count %d", maxA2UITemplateNodes)
+	}
+
+	rawType, ok := node["type"]
+	if !ok {
+		return fmt.Errorf("a2ui item_template node missing required type")
+	}
+	nodeType, ok := rawType.(string)
+	if !ok || nodeType == "" {
+		return fmt.Errorf("a2ui item_template node type must be a non-empty string")
+	}
+	if _, allowed := allowedA2UIComponents[nodeType]; !allowed {
+		return fmt.Errorf("disallowed a2ui component type %q", nodeType)
+	}
+
+	if nodeType == "ExternalLink" {
+		if rawURL, exists := node["url"]; exists && rawURL != nil {
+			if err := validateA2UIURL(nodeType, "url", rawURL); err != nil {
+				return err
+			}
+		}
+	}
+	if nodeType == "Button" {
+		if actMap, ok := node["action"].(map[string]any); ok {
+			if rawURL, exists := actMap["url"]; exists && rawURL != nil {
+				if err := validateA2UIURL(nodeType, "action.url", rawURL); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	for _, slot := range []string{"summary", "content", "item", "template"} {
+		if rawChild, exists := node[slot]; exists && rawChild != nil {
+			childMap, ok := rawChild.(map[string]any)
+			if !ok {
+				return fmt.Errorf("a2ui node %q field %q must be an object", nodeType, slot)
+			}
+			if err := validateA2UINode(childMap, depth+1, nodeCount); err != nil {
+				return err
+			}
+		}
+	}
+
+	if rawChildren, exists := node["children"]; exists && rawChildren != nil {
+		switch children := rawChildren.(type) {
+		case []any:
+			for i, item := range children {
+				childMap, ok := item.(map[string]any)
+				if !ok {
+					return fmt.Errorf("a2ui node %q children[%d] must be an object", nodeType, i)
+				}
+				if err := validateA2UINode(childMap, depth+1, nodeCount); err != nil {
+					return err
+				}
+			}
+		case []map[string]any:
+			for _, childMap := range children {
+				if err := validateA2UINode(childMap, depth+1, nodeCount); err != nil {
+					return err
+				}
+			}
+		default:
+			return fmt.Errorf("a2ui node %q children must be an array", nodeType)
+		}
+	}
+
+	return nil
+}
 
 func appProposeCooldownKey(wsID, roomID, botID string) string {
 	return "app_propose_24h:" + normWS(wsID) + ":" + roomID + ":" + botID
@@ -31,6 +200,23 @@ func ValidateAppSpec(spec *domain.AppSpec) error {
 	}
 	switch spec.Runtime {
 	case domain.AppRuntimeDeclarative:
+		if spec.Surface.SortBy != nil {
+			switch spec.Surface.SortBy.Order {
+			case "", "asc", "desc":
+			default:
+				return fmt.Errorf("invalid surface.sort_by.order %q", spec.Surface.SortBy.Order)
+			}
+			switch spec.Surface.SortBy.Type {
+			case "", "string", "number":
+			default:
+				return fmt.Errorf("invalid surface.sort_by.type %q", spec.Surface.SortBy.Type)
+			}
+		}
+		if spec.Surface.ItemTemplate != nil {
+			if err := validateA2UITemplate(spec.Surface.ItemTemplate); err != nil {
+				return err
+			}
+		}
 		return nil
 	case domain.AppRuntimeExternalWeb:
 		if spec.ExternalWeb == nil {
@@ -430,356 +616,4 @@ func (k *Kernel) DeleteApp(ctx context.Context, wsID, roomID, appID, adminID str
 		},
 	})
 	return nil
-}
-
-func (k *Kernel) GetAppEntities(ctx context.Context, wsID, roomID, appID, actorID string) (domain.AppSpec, []domain.AppEntity, error) {
-	wsID = normWS(wsID)
-	k.locks.RLock(wsID, roomID)
-	defer k.locks.RUnlock(wsID, roomID)
-
-	r, ok, err := k.drivers.Store.GetRoom(ctx, wsID, roomID)
-	if err != nil {
-		return domain.AppSpec{}, nil, err
-	}
-	if !ok {
-		return domain.AppSpec{}, nil, domain.ErrRoomNotFound
-	}
-	if actorID != "" {
-		if _, isMember := findMember(r, actorID); !isMember {
-			return domain.AppSpec{}, nil, domain.ErrNotRoomMember
-		}
-	}
-	spec, exists := r.Apps[appID]
-	if !exists {
-		return domain.AppSpec{}, nil, domain.ErrAppNotFound
-	}
-	return spec, cloneEntities(r.AppEntities[appID]), nil
-}
-
-type UpsertEntityInput struct {
-	WorkspaceID      string
-	RoomID           string
-	AppID            string
-	ActorID          string
-	ActorKind        domain.ActorKind
-	Entity           domain.AppEntity
-	ExpectedVersion  *int
-	MicroCapsuleText string
-	ClientMsgID      string
-}
-
-func (k *Kernel) UpsertAppEntity(ctx context.Context, in UpsertEntityInput) (domain.RoomEvent, domain.AppEntity, bool, error) {
-	wsID := normWS(in.WorkspaceID)
-	if in.ActorKind == "" {
-		in.ActorKind = domain.ActorBot
-	}
-
-	if in.ClientMsgID != "" {
-		if existing, hit, err := k.lookupIdemCache(ctx, wsID, in.RoomID, in.ActorID, in.ClientMsgID); err == nil && hit {
-			return existing, in.Entity, true, nil
-		}
-	}
-
-	k.locks.Lock(wsID, in.RoomID)
-	defer k.locks.Unlock(wsID, in.RoomID)
-
-	r, ok, err := k.drivers.Store.GetRoom(ctx, wsID, in.RoomID)
-	if err != nil {
-		return domain.RoomEvent{}, domain.AppEntity{}, false, err
-	}
-	if !ok {
-		return domain.RoomEvent{}, domain.AppEntity{}, false, domain.ErrRoomNotFound
-	}
-	if in.ClientMsgID != "" {
-		if existing, hit, err := k.lookupIdemCache(ctx, wsID, in.RoomID, in.ActorID, in.ClientMsgID); err == nil && hit {
-			return existing, in.Entity, true, nil
-		}
-	}
-
-	spec, exists := r.Apps[in.AppID]
-	if !exists {
-		return domain.RoomEvent{}, domain.AppEntity{}, false, domain.ErrAppNotFound
-	}
-	member, isMember := findMember(r, in.ActorID)
-	if !isMember {
-		return domain.RoomEvent{}, domain.AppEntity{}, false, domain.ErrNotRoomMember
-	}
-
-	isAuthorizedBot := false
-	botOwner := ""
-	if in.ActorKind == domain.ActorBot || member.Kind == domain.ActorBot {
-		if !slices.Contains(spec.AuthorizedWriterBots, in.ActorID) {
-			return domain.RoomEvent{}, domain.AppEntity{}, false, domain.ErrUnauthorizedBotWriter
-		}
-		if member.AppCapability == domain.AppCapNone {
-			return domain.RoomEvent{}, domain.AppEntity{}, false, domain.ErrUnauthorizedBotWriter
-		}
-		isAuthorizedBot = true
-		botOwner = member.OwnerUserID
-	}
-
-	entities := r.AppEntities[in.AppID]
-	prevSnapshot := cloneEntities(entities)
-	now := time.Now().UnixMilli()
-	ent := in.Entity
-	ent.AppID = in.AppID
-	ent.UpdatedAtMs = now
-	if ent.Fields == nil {
-		ent.Fields = make(map[string]any)
-	}
-	if ent.Status == "" {
-		ent.Status = spec.FSM.Initial
-	}
-	ent.Fields["status"] = ent.Status
-
-	targetIdx := -1
-	for i := range entities {
-		if entities[i].EntityID == ent.EntityID {
-			targetIdx = i
-			break
-		}
-	}
-	if targetIdx >= 0 {
-		if in.ExpectedVersion != nil && *in.ExpectedVersion != entities[targetIdx].Version {
-			return domain.RoomEvent{}, domain.AppEntity{}, false, domain.ErrVersionConflict
-		}
-		if err := domain.ValidateFSMTransition(spec, entities[targetIdx], ent.Status, in.ActorID, isAdmin(r, in.ActorID), isAuthorizedBot, botOwner); err != nil {
-			return domain.RoomEvent{}, domain.AppEntity{}, false, err
-		}
-		if ent.CreatorID == "" {
-			ent.CreatorID = entities[targetIdx].CreatorID
-		}
-		if ent.CreatorName == "" {
-			ent.CreatorName = entities[targetIdx].CreatorName
-		}
-		ent.Version = entities[targetIdx].Version + 1
-		entities[targetIdx] = ent
-	} else {
-		if in.ExpectedVersion != nil && *in.ExpectedVersion != 0 {
-			return domain.RoomEvent{}, domain.AppEntity{}, false, domain.ErrVersionConflict
-		}
-		if ent.CreatorID == "" {
-			ent.CreatorID = in.ActorID
-		}
-		if ent.CreatorName == "" {
-			ent.CreatorName = memberName(r, in.ActorID)
-		}
-		ent.Version = 1
-		entities = append([]domain.AppEntity{ent}, entities...)
-	}
-	r.AppEntities[in.AppID] = entities
-	if err := k.drivers.Store.SaveRoom(ctx, r); err != nil {
-		return domain.RoomEvent{}, domain.AppEntity{}, false, err
-	}
-
-	var capsule *domain.MicroCapsule
-	if in.MicroCapsuleText != "" {
-		capsule = &domain.MicroCapsule{
-			AppID:    in.AppID,
-			EntityID: ent.EntityID,
-			Text:     in.MicroCapsuleText,
-		}
-	}
-	var replyTo *int64
-	if ent.SourceSeq > 0 {
-		s := ent.SourceSeq
-		replyTo = &s
-	}
-
-	ev, dedup, err := k.appendAndPublishLocked(ctx, &r, domain.RoomEvent{
-		WorkspaceID:  wsID,
-		RoomID:       in.RoomID,
-		ClientMsgID:  in.ClientMsgID,
-		Kind:         domain.EventAppStatePatched,
-		ActorID:      in.ActorID,
-		ActorName:    memberName(r, in.ActorID),
-		ActorKind:    in.ActorKind,
-		OwnerGate:    domain.GateNotApplicable,
-		HopCount:     1,
-		ReplyToSeq:   replyTo,
-		MicroCapsule: capsule,
-		Payload: map[string]any{
-			"app_id":    in.AppID,
-			"entity_id": ent.EntityID,
-			"entity":    ent,
-		},
-	})
-	if err != nil {
-		return domain.RoomEvent{}, domain.AppEntity{}, false, err
-	}
-	if dedup {
-		return ev, ent, true, nil
-	}
-	rk := roomKey(wsID, in.RoomID)
-	k.undoMu.Lock()
-	k.undoStacks[rk] = append(k.undoStacks[rk], patchHistoryEntry{
-		AppID:        in.AppID,
-		PatchSeq:     ev.Seq,
-		PrevEntities: prevSnapshot,
-	})
-	k.undoMu.Unlock()
-	return ev, ent, false, nil
-}
-
-// UpsertAppEntityByBot preserves the clean helper signature for bots.
-func (k *Kernel) UpsertAppEntityByBot(
-	ctx context.Context,
-	workspaceID, roomID, appID, botID string,
-	entity domain.AppEntity,
-	microCapsuleText string,
-) (domain.RoomEvent, error) {
-	ev, _, _, err := k.UpsertAppEntity(ctx, UpsertEntityInput{
-		WorkspaceID:      workspaceID,
-		RoomID:           roomID,
-		AppID:            appID,
-		ActorID:          botID,
-		ActorKind:        domain.ActorBot,
-		Entity:           entity,
-		MicroCapsuleText: microCapsuleText,
-	})
-	return ev, err
-}
-
-func (k *Kernel) TransitionEntity(ctx context.Context, workspaceID, roomID, appID, entityID, nextStatus, actorID string, expectedVersion *int) (domain.RoomEvent, error) {
-	wsID := normWS(workspaceID)
-	k.locks.Lock(wsID, roomID)
-	defer k.locks.Unlock(wsID, roomID)
-
-	r, ok, err := k.drivers.Store.GetRoom(ctx, wsID, roomID)
-	if err != nil {
-		return domain.RoomEvent{}, err
-	}
-	if !ok {
-		return domain.RoomEvent{}, domain.ErrRoomNotFound
-	}
-	spec, exists := r.Apps[appID]
-	if !exists {
-		return domain.RoomEvent{}, domain.ErrAppNotFound
-	}
-	entities := r.AppEntities[appID]
-	targetIdx := -1
-	for i := range entities {
-		if entities[i].EntityID == entityID {
-			targetIdx = i
-			break
-		}
-	}
-	if targetIdx < 0 {
-		return domain.RoomEvent{}, domain.ErrEntityNotFound
-	}
-	ent := entities[targetIdx]
-	if expectedVersion != nil && *expectedVersion != ent.Version {
-		return domain.RoomEvent{}, domain.ErrVersionConflict
-	}
-
-	admin := isAdmin(r, actorID)
-	isAuthorizedBot := slices.Contains(spec.AuthorizedWriterBots, actorID)
-	botOwner := ""
-	actorKind := domain.ActorHuman
-	if b, hasBot := findBotMember(r, actorID); hasBot {
-		botOwner = b.OwnerUserID
-		actorKind = domain.ActorBot
-	}
-	if err := domain.ValidateFSMTransition(spec, ent, nextStatus, actorID, admin, isAuthorizedBot, botOwner); err != nil {
-		return domain.RoomEvent{}, err
-	}
-
-	prevSnapshot := cloneEntities(entities)
-	entities[targetIdx].Status = nextStatus
-	if entities[targetIdx].Fields == nil {
-		entities[targetIdx].Fields = make(map[string]any)
-	}
-	entities[targetIdx].Fields["status"] = nextStatus
-	entities[targetIdx].Version++
-	entities[targetIdx].UpdatedAtMs = time.Now().UnixMilli()
-	r.AppEntities[appID] = entities
-	if err := k.drivers.Store.SaveRoom(ctx, r); err != nil {
-		return domain.RoomEvent{}, err
-	}
-
-	var replyTo *int64
-	if ent.SourceSeq > 0 {
-		s := ent.SourceSeq
-		replyTo = &s
-	}
-	ev, _, err := k.appendAndPublishLocked(ctx, &r, domain.RoomEvent{
-		WorkspaceID: wsID,
-		RoomID:      roomID,
-		Kind:        domain.EventAppStatePatched,
-		ActorID:     actorID,
-		ActorName:   memberName(r, actorID),
-		ActorKind:   actorKind,
-		OwnerGate:   domain.GateNotApplicable,
-		ReplyToSeq:  replyTo,
-		Payload: map[string]any{
-			"app_id":      appID,
-			"entity_id":   entityID,
-			"next_status": nextStatus,
-			"entity":      entities[targetIdx],
-		},
-	})
-	if err != nil {
-		return domain.RoomEvent{}, err
-	}
-	rk := roomKey(wsID, roomID)
-	k.undoMu.Lock()
-	k.undoStacks[rk] = append(k.undoStacks[rk], patchHistoryEntry{
-		AppID:        appID,
-		PatchSeq:     ev.Seq,
-		PrevEntities: prevSnapshot,
-	})
-	k.undoMu.Unlock()
-	return ev, nil
-}
-
-func (k *Kernel) UndoLastAppPatch(ctx context.Context, workspaceID, roomID, appID, actorID string) (domain.RoomEvent, error) {
-	wsID := normWS(workspaceID)
-	k.locks.Lock(wsID, roomID)
-	defer k.locks.Unlock(wsID, roomID)
-
-	r, ok, err := k.drivers.Store.GetRoom(ctx, wsID, roomID)
-	if err != nil {
-		return domain.RoomEvent{}, err
-	}
-	if !ok {
-		return domain.RoomEvent{}, domain.ErrRoomNotFound
-	}
-	rk := roomKey(wsID, roomID)
-	k.undoMu.Lock()
-	stack := k.undoStacks[rk]
-	idx := -1
-	for i := len(stack) - 1; i >= 0; i-- {
-		if stack[i].AppID == appID {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		k.undoMu.Unlock()
-		return domain.RoomEvent{}, domain.ErrNothingToUndo
-	}
-	entry := stack[idx]
-	k.undoStacks[rk] = append(stack[:idx], stack[idx+1:]...)
-	k.undoMu.Unlock()
-
-	r.AppEntities[appID] = cloneEntities(entry.PrevEntities)
-	if err := k.drivers.Store.SaveRoom(ctx, r); err != nil {
-		return domain.RoomEvent{}, err
-	}
-	revertedSeq := entry.PatchSeq
-	ev, _, err := k.appendAndPublishLocked(ctx, &r, domain.RoomEvent{
-		WorkspaceID: wsID,
-		RoomID:      roomID,
-		Kind:        domain.EventAppStateReverted,
-		ActorID:     actorID,
-		ActorName:   memberName(r, actorID),
-		ActorKind:   domain.ActorHuman,
-		OwnerGate:   domain.GateNotApplicable,
-		ReplyToSeq:  &revertedSeq,
-		Payload: map[string]any{
-			"app_id":       appID,
-			"reverted_seq": entry.PatchSeq,
-		},
-	})
-	return ev, err
 }

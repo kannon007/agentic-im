@@ -1,0 +1,794 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>周末露营营地地图与装备清单 · AgenticIM External Web</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --surface-subtle: #f9fafb;
+      --border: #e5e7eb;
+      --border-strong: #d1d5db;
+      --text: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #6b7280;
+      --accent: #0f766e;
+      --accent-soft: #f0fdfa;
+      --accent-border: #99f6e4;
+      --warn-bg: #fffbeb;
+      --warn-text: #b45309;
+      --radius-lg: 14px;
+      --radius-md: 10px;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 16px;
+      min-height: 100vh;
+    }
+
+    .app {
+      max-width: 920px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .header {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 16px 18px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .header-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .header-badge {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      color: var(--accent);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .header h1 {
+      font-size: 16px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+
+    .header p {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .sandbox-tag {
+      font-size: 12px;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-weight: 500;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 14px;
+    }
+
+    @media (max-width: 740px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 16px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .card-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .card-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .map-stage {
+      position: relative;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: #f8fafc;
+      overflow: hidden;
+      aspect-ratio: 16 / 10;
+    }
+
+    .map-stage svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .map-pin {
+      cursor: pointer;
+      transition: transform 0.16s ease;
+    }
+
+    .map-pin:hover {
+      opacity: 0.92;
+    }
+
+    .site-tabs {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .site-btn {
+      text-align: left;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 10px 11px;
+      cursor: pointer;
+      transition: border-color 0.15s ease, background 0.15s ease;
+      font: inherit;
+      color: inherit;
+    }
+
+    .site-btn:hover {
+      border-color: var(--border-strong);
+    }
+
+    .site-btn.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+    }
+
+    .site-btn-name {
+      font-size: 13px;
+      font-weight: 600;
+      display: block;
+    }
+
+    .site-btn-meta {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 2px;
+      display: block;
+    }
+
+    .detail-box {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .detail-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .detail-name {
+      font-size: 15px;
+      font-weight: 650;
+    }
+
+    .detail-coord {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .detail-desc {
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .pill {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 3px 9px;
+    }
+
+    .weather-strip {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .weather-cell {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 10px;
+    }
+
+    .weather-label {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .weather-val {
+      font-size: 14px;
+      font-weight: 650;
+      margin-top: 2px;
+    }
+
+    .weather-tip {
+      font-size: 12px;
+      color: var(--warn-text);
+      background: var(--warn-bg);
+      border: 1px solid #fde68a;
+      border-radius: var(--radius-md);
+      padding: 8px 10px;
+    }
+
+    .progress-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .progress-track {
+      flex: 1;
+      height: 7px;
+      border-radius: 999px;
+      background: #e5e7eb;
+      overflow: hidden;
+    }
+
+    .progress-bar {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      border-radius: 999px;
+      transition: width 0.2s ease;
+    }
+
+    .progress-text {
+      font-size: 12px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+      min-width: 58px;
+      text-align: right;
+    }
+
+    .checklist {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .check-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: var(--surface);
+      cursor: pointer;
+      transition: background 0.12s ease;
+    }
+
+    .check-item:hover {
+      background: var(--surface-subtle);
+    }
+
+    .check-item.done {
+      background: #f9fafb;
+    }
+
+    .check-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 13px;
+    }
+
+    .check-item.done .check-label {
+      color: var(--text-muted);
+      text-decoration: line-through;
+    }
+
+    .check-cat {
+      font-size: 11px;
+      color: var(--text-muted);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      padding: 2px 7px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+
+    .reset-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 4px 9px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+
+    .reset-btn:hover {
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+
+    .footer-pill {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 9px 14px;
+      background: var(--surface);
+      border: 1px dashed var(--border-strong);
+      border-radius: 999px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .ctx-items {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: var(--text-secondary);
+    }
+
+    .ctx-chip {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 2px 8px;
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header class="header">
+      <div class="header-title">
+        <div class="header-badge" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 20h18L12 4 3 20z"></path>
+            <path d="M12 4v16"></path>
+          </svg>
+        </div>
+        <div>
+          <h1>周末露营营地地图与装备清单</h1>
+          <p>按营地切换路线、天气窗口与公用装备核对（纯静态页，不读取任何 IM 宿主凭据）</p>
+        </div>
+      </div>
+      <span class="sandbox-tag">External Web · 沙箱只读上下文</span>
+    </header>
+
+    <section class="grid">
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">候选营地位置</span>
+          <span class="card-sub">点击地图标点或下方卡片切换</span>
+        </div>
+
+        <div class="map-stage">
+          <svg viewBox="0 0 560 350" role="img" aria-label="周末露营营地示意地图">
+            <defs>
+              <linearGradient id="lake" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#e0f2fe" />
+                <stop offset="100%" stop-color="#bae6fd" />
+              </linearGradient>
+            </defs>
+            <!-- Topographic contours -->
+            <rect width="560" height="350" fill="#f8fafc" />
+            <path d="M-20 80 Q 120 20 260 75 T 580 55" fill="none" stroke="#e2e8f0" stroke-width="1.5" />
+            <path d="M-20 135 Q 150 70 300 130 T 580 115" fill="none" stroke="#e2e8f0" stroke-width="1.5" />
+            <path d="M-20 250 Q 160 205 320 260 T 580 235" fill="none" stroke="#e2e8f0" stroke-width="1.5" />
+            <path d="M40 320 Q 220 270 400 310 T 580 295" fill="none" stroke="#e2e8f0" stroke-width="1.5" />
+
+            <!-- River / Reservoir -->
+            <path d="M 330 20 C 375 90, 445 110, 480 185 C 505 240, 440 295, 385 350 L 560 350 L 560 20 Z" fill="url(#lake)" opacity="0.65" />
+
+            <!-- Road network -->
+            <path d="M 30 315 C 120 270, 170 215, 245 180 C 310 150, 355 135, 425 110" fill="none" stroke="#cbd5e1" stroke-width="3" stroke-dasharray="6 5" />
+            <path d="M 245 180 C 215 130, 185 115, 138 98" fill="none" stroke="#cbd5e1" stroke-width="2.5" stroke-dasharray="5 5" />
+            <path d="M 245 180 C 295 215, 320 235, 355 262" fill="none" stroke="#cbd5e1" stroke-width="2.5" stroke-dasharray="5 5" />
+
+            <!-- Interactive pins rendered by JS -->
+            <g id="map-pins"></g>
+          </svg>
+        </div>
+
+        <div class="site-tabs" id="site-tabs"></div>
+
+        <div class="detail-box" id="site-detail"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">营地天气与装备核对</span>
+          <button type="button" class="reset-btn" id="reset-gear">重置勾选</button>
+        </div>
+
+        <div class="weather-strip" id="weather-strip"></div>
+        <div class="weather-tip" id="weather-tip"></div>
+
+        <div class="progress-wrap">
+          <div class="progress-track">
+            <div class="progress-bar" id="progress-bar"></div>
+          </div>
+          <span class="progress-text" id="progress-text">0 / 0</span>
+        </div>
+
+        <ul class="checklist" id="gear-list"></ul>
+      </div>
+    </section>
+
+    <footer class="footer-pill" aria-label="AgenticIM 最小只读上下文">
+      <span>External Web 最小上下文（仅展示 URL 传入参数）</span>
+      <div class="ctx-items" id="ctx-items"></div>
+    </footer>
+  </main>
+
+  <script>
+    const CAMPSITES = [
+      {
+        id: "anji-valley",
+        name: "安吉竹海溪谷营地",
+        shortMeta: "车程 1.5h · 溪流草坪",
+        coord: "30.63°N, 119.68°E · 海拔 420m",
+        x: 138,
+        y: 98,
+        desc: "平坦草坪紧邻浅溪，车可直接停至营位旁，适合新手与轻量天幕聚餐；夜间湿度略高，建议备防潮垫。",
+        tags: ["可明火炭炉", "独立卫浴", "有饮用水", "允许宠物"],
+        weather: [
+          { label: "周六白天气温", value: "22°C 晴转多云" },
+          { label: "夜间最低温", value: "11°C 微风" },
+          { label: "降水概率", value: "10%" }
+        ],
+        tip: "山谷夜间露水较重，睡袋温标建议 <= 10°C，天幕风绳务必打满地钉。",
+        gear: [
+          { id: "g1", label: "六角黑胶天幕 + 2.4m 铝杆", cat: "公用" },
+          { id: "g2", label: "蛋卷桌 & 折叠椅 × 4", cat: "公用" },
+          { id: "g3", label: "卡式炉 + 气罐 × 3 + 烤盘", cat: "炊具" },
+          { id: "g4", label: "10°C 舒适温标睡袋 + 防潮垫", cat: "过夜" },
+          { id: "g5", label: "营地氛围灯串 & 充电头灯", cat: "照明" },
+          { id: "g6", label: "驱蚊喷雾 & 垃圾分类袋", cat: "杂项" }
+        ]
+      },
+      {
+        id: "qiandao-bay",
+        name: "千岛湖半岛临水营地",
+        shortMeta: "车程 2.2h · 湖景日落",
+        coord: "29.60°N, 119.04°E · 海拔 160m",
+        x: 425,
+        y: 110,
+        desc: "三面环湖开阔草地，日落机位极佳，可自带桨板下水；下午湖面阵风 3~4 级，搭建天幕需注意迎风角。",
+        tags: ["湖景草坪", "可玩桨板", "供电营位", "仅限卡式炉"],
+        weather: [
+          { label: "周六白天气温", value: "24°C 晴朗" },
+          { label: "夜间最低温", value: "14°C 湖风 3级" },
+          { label: "降水概率", value: "5%" }
+        ],
+        tip: "临水营地风力较大，建议使用 30cm 铸铁地钉并预备防风外衣。",
+        gear: [
+          { id: "q1", label: "防风蝶形天幕 + 30cm 铸铁地钉", cat: "公用" },
+          { id: "q2", label: "充气桨板 + 救生衣", cat: "水上" },
+          { id: "q3", label: "户外电源 1kWh + 插线板", cat: "电力" },
+          { id: "q4", label: "冰桶（保鲜食材与冷饮）", cat: "饮食" },
+          { id: "q5", label: "防风冲锋衣 & 遮阳帽", cat: "穿戴" },
+          { id: "q6", label: "卡式炉 + 挡风板", cat: "炊具" }
+        ]
+      },
+      {
+        id: "moganshan-ridge",
+        name: "莫干山松林观星营地",
+        shortMeta: "车程 1.8h · 高海拔松林",
+        coord: "30.61°N, 119.86°E · 海拔 680m",
+        x: 355,
+        y: 262,
+        desc: "高海拔松林木平台营位，光污染低适合夜间观星；严禁地面明火，仅可使用燃气炉与焚火台离地用火。",
+        tags: ["木质平台", "观星友好", "热水淋浴", "禁地面明火"],
+        weather: [
+          { label: "周六白天气温", value: "19°C 多云" },
+          { label: "夜间最低温", value: "8°C 晴朗观星" },
+          { label: "降水概率", value: "15%" }
+        ],
+        tip: "木平台需使用鱼骨地钉固定帐篷；夜里 8°C 左右，建议带抓绒或轻羽绒。",
+        gear: [
+          { id: "m1", label: "双人自立帐 + 鱼骨平台地钉", cat: "过夜" },
+          { id: "m2", label: "5°C 温标羽绒睡袋", cat: "过夜" },
+          { id: "m3", label: "手冲咖啡壶 + 保温杯", cat: "饮食" },
+          { id: "m4", label: "轻羽绒外套 & 保暖帽", cat: "穿戴" },
+          { id: "m5", label: "强光手电 & 备用充电宝", cat: "照明" },
+          { id: "m6", label: "三脚架（夜景/星空拍摄）", cat: "摄影" }
+        ]
+      }
+    ];
+
+    let activeSiteId = CAMPSITES[0].id;
+    const checkedBySite = {};
+
+    function getCheckedSet(siteId) {
+      if (!checkedBySite[siteId]) {
+        checkedBySite[siteId] = new Set();
+      }
+      return checkedBySite[siteId];
+    }
+
+    function renderPins() {
+      const group = document.getElementById("map-pins");
+      group.replaceChildren();
+      const ns = "http://www.w3.org/2000/svg";
+
+      CAMPSITES.forEach((site) => {
+        const isActive = site.id === activeSiteId;
+        const g = document.createElementNS(ns, "g");
+        g.setAttribute("class", "map-pin");
+        g.setAttribute("tabindex", "0");
+        g.setAttribute("role", "button");
+        g.setAttribute("aria-label", site.name);
+        g.addEventListener("click", () => selectSite(site.id));
+        g.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            selectSite(site.id);
+          }
+        });
+
+        if (isActive) {
+          const halo = document.createElementNS(ns, "circle");
+          halo.setAttribute("cx", site.x);
+          halo.setAttribute("cy", site.y);
+          halo.setAttribute("r", "16");
+          halo.setAttribute("fill", "#0f766e");
+          halo.setAttribute("opacity", "0.18");
+          g.appendChild(halo);
+        }
+
+        const dot = document.createElementNS(ns, "circle");
+        dot.setAttribute("cx", site.x);
+        dot.setAttribute("cy", site.y);
+        dot.setAttribute("r", isActive ? "8" : "6.5");
+        dot.setAttribute("fill", isActive ? "#0f766e" : "#ffffff");
+        dot.setAttribute("stroke", "#0f766e");
+        dot.setAttribute("stroke-width", "2.5");
+        g.appendChild(dot);
+
+        const label = document.createElementNS(ns, "text");
+        label.setAttribute("x", site.x);
+        label.setAttribute("y", site.y - 14);
+        label.setAttribute("text-anchor", "middle");
+        label.setAttribute("font-size", "12");
+        label.setAttribute("font-weight", isActive ? "650" : "500");
+        label.setAttribute("fill", isActive ? "#0f766e" : "#374151");
+        label.textContent = site.name.replace("营地", "");
+        g.appendChild(label);
+
+        group.appendChild(g);
+      });
+    }
+
+    function renderSiteTabs() {
+      const container = document.getElementById("site-tabs");
+      container.replaceChildren();
+
+      CAMPSITES.forEach((site) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "site-btn" + (site.id === activeSiteId ? " active" : "");
+        btn.addEventListener("click", () => selectSite(site.id));
+
+        const nameEl = document.createElement("span");
+        nameEl.className = "site-btn-name";
+        nameEl.textContent = site.name.replace("营地", "");
+
+        const metaEl = document.createElement("span");
+        metaEl.className = "site-btn-meta";
+        metaEl.textContent = site.shortMeta;
+
+        btn.append(nameEl, metaEl);
+        container.appendChild(btn);
+      });
+    }
+
+    function renderSiteDetail(site) {
+      const box = document.getElementById("site-detail");
+      box.replaceChildren();
+
+      const headRow = document.createElement("div");
+      headRow.className = "detail-row";
+
+      const titleEl = document.createElement("span");
+      titleEl.className = "detail-name";
+      titleEl.textContent = site.name;
+
+      const coordEl = document.createElement("span");
+      coordEl.className = "detail-coord";
+      coordEl.textContent = site.coord;
+
+      headRow.append(titleEl, coordEl);
+
+      const descEl = document.createElement("p");
+      descEl.className = "detail-desc";
+      descEl.textContent = site.desc;
+
+      const pillRow = document.createElement("div");
+      pillRow.className = "pill-row";
+      site.tags.forEach((tag) => {
+        const span = document.createElement("span");
+        span.className = "pill";
+        span.textContent = tag;
+        pillRow.appendChild(span);
+      });
+
+      box.append(headRow, descEl, pillRow);
+    }
+
+    function renderWeatherAndGear(site) {
+      const strip = document.getElementById("weather-strip");
+      strip.replaceChildren();
+      site.weather.forEach((w) => {
+        const cell = document.createElement("div");
+        cell.className = "weather-cell";
+
+        const label = document.createElement("div");
+        label.className = "weather-label";
+        label.textContent = w.label;
+
+        const val = document.createElement("div");
+        val.className = "weather-val";
+        val.textContent = w.value;
+
+        cell.append(label, val);
+        strip.appendChild(cell);
+      });
+
+      document.getElementById("weather-tip").textContent = "贴士：" + site.tip;
+
+      const list = document.getElementById("gear-list");
+      list.replaceChildren();
+      const checked = getCheckedSet(site.id);
+
+      site.gear.forEach((item) => {
+        const li = document.createElement("li");
+        const isDone = checked.has(item.id);
+        li.className = "check-item" + (isDone ? " done" : "");
+
+        const left = document.createElement("label");
+        left.className = "check-left";
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = isDone;
+        checkbox.addEventListener("change", () => {
+          if (checkbox.checked) {
+            checked.add(item.id);
+          } else {
+            checked.delete(item.id);
+          }
+          renderWeatherAndGear(site);
+        });
+
+        const text = document.createElement("span");
+        text.className = "check-label";
+        text.textContent = item.label;
+
+        left.append(checkbox, text);
+
+        const cat = document.createElement("span");
+        cat.className = "check-cat";
+        cat.textContent = item.cat;
+
+        li.append(left, cat);
+        list.appendChild(li);
+      });
+
+      const doneCount = checked.size;
+      const total = site.gear.length;
+      const pct = total === 0 ? 0 : Math.round((doneCount / total) * 100);
+      document.getElementById("progress-bar").style.width = pct + "%";
+      document.getElementById("progress-text").textContent = doneCount + " / " + total + " 已备";
+    }
+
+    function selectSite(siteId) {
+      activeSiteId = siteId;
+      const site = CAMPSITES.find((s) => s.id === siteId) || CAMPSITES[0];
+      renderPins();
+      renderSiteTabs();
+      renderSiteDetail(site);
+      renderWeatherAndGear(site);
+    }
+
+    function renderContextFooter() {
+      const params = new URLSearchParams(window.location.search);
+      const keys = ["room_id", "app_id", "role", "theme"];
+      const container = document.getElementById("ctx-items");
+      container.replaceChildren();
+
+      keys.forEach((key) => {
+        const val = params.get(key) || "—";
+        const chip = document.createElement("span");
+        chip.className = "ctx-chip";
+        chip.textContent = key + "=" + val;
+        container.appendChild(chip);
+      });
+    }
+
+    document.getElementById("reset-gear").addEventListener("click", () => {
+      getCheckedSet(activeSiteId).clear();
+      const site = CAMPSITES.find((s) => s.id === activeSiteId) || CAMPSITES[0];
+      renderWeatherAndGear(site);
+    });
+
+    renderContextFooter();
+    selectSite(activeSiteId);
+  </script>
+</body>
+</html>

@@ -44,7 +44,7 @@
             "properties": {
               "key": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
               "label": { "type": "string" },
-              "type": { "type": "string", "enum": ["string", "number", "currency", "date", "boolean", "enum", "user_ref", "bot_ref"] },
+              "type": { "type": "string", "enum": ["string", "number", "currency", "date", "boolean", "enum", "user_ref", "bot_ref", "array", "object"] },
               "required": { "type": "boolean", "default": false },
               "deprecated": { "type": "boolean", "default": false },
               "options": { "type": "array", "items": { "type": "string" } }
@@ -108,9 +108,103 @@
             "a2ui_card_catalog": {
               "type": "array",
               "items": { "type": "string", "enum": ["decision_card", "approval_gate_card", "quick_edit_sheet"] }
-            }
+            },
+            "sort_by": {
+              "type": "object",
+              "required": ["field"],
+              "properties": {
+                "field": { "type": "string" },
+                "order": { "type": "string", "enum": ["asc", "desc"], "default": "desc" },
+                "type": { "type": "string", "enum": ["string", "number"], "default": "string" }
+              },
+              "additionalProperties": false
+            },
+            "item_template": { "$ref": "#/$defs/A2UINode" }
           },
           "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "A2UINode": {
+      "type": "object",
+      "description": "Declarative 13-component A2UI node tree rendered natively by clients with zero arbitrary HTML/JS execution.",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "Column",
+            "Row",
+            "Wrap",
+            "Expandable",
+            "Repeat",
+            "Text",
+            "Badge",
+            "Progress",
+            "KeyValue",
+            "Divider",
+            "JumpLink",
+            "ExternalLink",
+            "Button"
+          ]
+        },
+        "when": { "type": "string" },
+        "gap": { "type": "number", "minimum": 0 },
+        "run_gap": { "type": "number", "minimum": 0 },
+        "align": { "type": "string", "enum": ["start", "center", "end", "stretch", "baseline"] },
+        "justify": { "type": "string", "enum": ["start", "center", "end", "space_between", "space_around", "space_evenly"] },
+        "children": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/A2UINode" }
+        },
+        "summary": { "$ref": "#/$defs/A2UINode" },
+        "content": { "$ref": "#/$defs/A2UINode" },
+        "default_open": { "type": "boolean" },
+        "each": { "type": "string" },
+        "item": { "$ref": "#/$defs/A2UINode" },
+        "empty_text": { "type": "string" },
+        "value": { "type": ["string", "number", "boolean"] },
+        "label": { "type": "string" },
+        "url": { "type": "string" },
+        "max": { "type": ["number", "string"] },
+        "size": { "type": "string", "enum": ["xs", "sm", "md", "lg"] },
+        "weight": { "type": "string", "enum": ["normal", "medium", "semibold", "bold"] },
+        "tone": { "type": "string", "enum": ["default", "muted", "accent", "success", "warning", "danger"] },
+        "tone_by_sign": { "type": "string", "enum": ["red_up", "green_up", "neutral"] },
+        "style": {
+          "type": "object",
+          "properties": {
+            "tone": { "type": "string", "enum": ["default", "muted", "accent", "red", "green", "amber"] },
+            "tone_by_sign": { "type": "string", "enum": ["red_up", "green_up"] },
+            "sign_source": { "type": "string" },
+            "variant": { "type": "string", "enum": ["soft", "solid", "outline", "ghost"] },
+            "size": { "type": "string", "enum": ["xs", "sm", "md", "lg"] },
+            "weight": { "type": "string", "enum": ["normal", "medium", "semibold", "bold"] },
+            "radius": { "type": "string", "enum": ["sm", "md", "pill"] }
+          },
+          "additionalProperties": false
+        },
+        "max_lines": { "type": "integer", "minimum": 1 },
+        "seq": { "type": ["integer", "string"] },
+        "action": {
+          "oneOf": [
+            { "type": "string" },
+            {
+              "type": "object",
+              "required": ["type"],
+              "properties": {
+                "type": { "type": "string", "enum": ["transition", "jump_to_seq", "open_url", "patch", "bot_action"] },
+                "to": { "type": "string" },
+                "seq": { "type": ["integer", "string"] },
+                "url": { "type": "string" },
+                "fields": { "type": "object" },
+                "action_id": { "type": "string" },
+                "payload": { "type": "object" }
+              },
+              "additionalProperties": true
+            }
+          ]
         }
       },
       "additionalProperties": false

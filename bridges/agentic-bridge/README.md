@@ -25,12 +25,14 @@ agentic-bridge setup --client openclaw --bot-id <YOUR_BOT_ID>
 ```powershell
 $env:OPENIM_BOT_KEY = "<YOUR_BOT_KEY>"
 
-# Codex CLI (with per-room session resume & agentic-im-bot-reply skill)
-agentic-bridge daemon --agent codex --server http://127.0.0.1:8090 --bot-id <YOUR_BOT_ID> --skill-file ../skills/agentic-im-bot-reply/SKILL.md
+# Codex CLI (with per-room session resume & comma-separated skills)
+agentic-bridge daemon --agent codex --server http://127.0.0.1:8090 --bot-id <YOUR_BOT_ID> --skill-file ./skills/agentic-im/SKILL.md
 
-# OpenClaw CLI
-agentic-bridge daemon --agent openclaw --server http://127.0.0.1:8090 --bot-id <YOUR_BOT_ID> --skill-file ../skills/agentic-im-bot-reply/SKILL.md
+# OpenClaw CLI (with passive all-message capture; agent replies [NO_REPLY] to stay silent)
+agentic-bridge daemon --agent openclaw --server http://127.0.0.1:8090 --bot-id <YOUR_BOT_ID> --handle-all-messages --skill-file ./skills/agentic-im/SKILL.md
 ```
+
+> Tip: `--skill-file` accepts comma-separated paths (joined in order with `---`). You can also link or copy `./skills/*` into `~/.codex/skills/` or `~/.openclaw/skills/` per the `agentskills.io` standard.
 
 ### Run Outbound Stdio MCP Server
 ```powershell

@@ -54,6 +54,12 @@ func TestSchemaSQLIntegrity(t *testing.T) {
 			t.Fatalf("schema.sql missing index %q", idx)
 		}
 	}
+	if !strings.Contains(schemaSQL, "message_a2ui") {
+		t.Fatalf("schema.sql missing rooms.message_a2ui column")
+	}
+	if !strings.Contains(schemaSQL, "pinned_messages") {
+		t.Fatalf("schema.sql missing rooms.pinned_messages column")
+	}
 }
 
 func TestHelpers(t *testing.T) {

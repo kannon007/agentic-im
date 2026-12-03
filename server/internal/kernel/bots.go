@@ -283,7 +283,7 @@ func (k *Kernel) UpsertRoomBot(
 	if err != nil {
 		return domain.Room{}, domain.RoomEvent{}, err
 	}
-	return r, noticeEv, nil
+	return sanitizeOutboundRoom(r), noticeEv, nil
 }
 
 func (k *Kernel) RemoveRoomBot(ctx context.Context, wsID, roomID, adminID, botID string) (domain.Room, domain.RoomEvent, error) {
@@ -325,7 +325,7 @@ func (k *Kernel) RemoveRoomBot(ctx context.Context, wsID, roomID, adminID, botID
 	if err != nil {
 		return domain.Room{}, domain.RoomEvent{}, err
 	}
-	return r, noticeEv, nil
+	return sanitizeOutboundRoom(r), noticeEv, nil
 }
 
 func (k *Kernel) SetBotOnline(ctx context.Context, botID string, online bool) {

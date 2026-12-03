@@ -34,6 +34,7 @@ type fakeMCPServer struct {
 	cardStatus    map[int64]imclient.BotCardStatus
 	entities      map[string][]imclient.AppEntity
 	transitions   []string
+	deletions     []string
 	nextSeq       atomic.Int64
 	mentionOnly403 bool
 }
@@ -152,6 +153,13 @@ func newFakeMCPServer(t *testing.T) *fakeMCPServer {
 		f.transitions = append(f.transitions, fmt.Sprintf("%s->%s@v%d", req.EntityID, req.NextStatus, ver))
 		f.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"event": imclient.RoomEvent{Seq: f.nextSeq.Add(1)}})
+	})
+	mux.HandleFunc("DELETE /v1/rooms/{roomId}/apps/{appId}/entities/{entityId}", func(w http.ResponseWriter, r *http.Request) {
+		key := fmt.Sprintf("%s/%s/%s?ws=%s", r.PathValue("roomId"), r.PathValue("appId"), r.PathValue("entityId"), r.URL.Query().Get("workspace_id"))
+		f.mu.Lock()
+		f.deletions = append(f.deletions, key)
+		f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"deleted": true, "entity_id": r.PathValue("entityId")})
 	})
 	mux.HandleFunc("GET /v1/ws", func(w http.ResponseWriter, r *http.Request) {
 		key := r.Header.Get("Sec-WebSocket-Key")
@@ -357,6 +365,37 @@ func TestMCPStdioAllToolsLargePayloadAndGuards(t *testing.T) {
 	srv.mu.Unlock()
 	if len(tr) != 1 || tr[0] != "t1->已完成@v2" {
 		t.Fatalf("expected auto-CAS v2 transition, got %v", tr)
+	}
+
+	// 7b. im_room_app delete (missing entity_id -> isError=true, valid entity_id -> deleted)
+	rDelMissing := rpcCall(t, inW, br, 81, "tools/call", map[string]any{
+		"name": "im_room_app",
+		"arguments": map[string]any{
+			"room_id": "room_allowed",
+			"app_id":  "team-tasks",
+			"action":  "delete",
+		},
+	})
+	if rDelMissing["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("expected isError=true when entity_id is missing for delete: %v", rDelMissing)
+	}
+	rDel := rpcCall(t, inW, br, 82, "tools/call", map[string]any{
+		"name": "im_room_app",
+		"arguments": map[string]any{
+			"room_id":   "room_allowed",
+			"app_id":    "team-tasks",
+			"action":    "delete",
+			"entity_id": "t1",
+		},
+	})
+	if rDel["result"].(map[string]any)["isError"] == true {
+		t.Fatalf("im_room_app delete failed: %v", rDel)
+	}
+	srv.mu.Lock()
+	dels := append([]string(nil), srv.deletions...)
+	srv.mu.Unlock()
+	if len(dels) != 1 || dels[0] != "room_allowed/team-tasks/t1?ws=ws_default" {
+		t.Fatalf("expected delete call recorded, got %v", dels)
 	}
 
 	// 8. im_ask_approval blocks until card answered

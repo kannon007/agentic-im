@@ -2,6 +2,27 @@
 /// Larger `.html` files fall back to standard downloadable file attachments.
 const int maxPlayableHtmlBytes = 2 * 1024 * 1024;
 
+/// Maximum character length accepted for generic `openim:draft` sandbox
+/// `postMessage` payloads and composer draft injection.
+const int maxSandboxDraftChars = 1000;
+
+/// Validates a generic `postMessage` payload from an isolated `playable_html` /
+/// `playable_url` iframe.
+///
+/// Accepts ONLY a `Map` whose `type` is `'openim:draft'` and whose `text` is a
+/// non-empty `String` of at most [maxSandboxDraftChars] characters.
+/// Returns the trimmed draft text, or `null` if rejected.
+String? parseSandboxDraftMessage(Object? data) {
+  if (data is! Map) return null;
+  if (data['type'] != 'openim:draft') return null;
+  final rawText = data['text'];
+  if (rawText is! String) return null;
+  if (rawText.length > maxSandboxDraftChars) return null;
+  final trimmed = rawText.trim();
+  if (trimmed.isEmpty) return null;
+  return trimmed;
+}
+
 /// Sandbox CSP for self-contained or CDN-backed playable HTML chat artifacts.
 /// Allows external HTTPS/HTTP/WS media, fonts, scripts, styles, and network
 /// APIs while keeping `object-src 'none'` and `base-uri 'none'` inside an

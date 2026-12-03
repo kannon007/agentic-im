@@ -16,11 +16,16 @@ CREATE TABLE IF NOT EXISTS rooms (
     members          JSONB NOT NULL DEFAULT '[]'::jsonb,
     apps             JSONB NOT NULL DEFAULT '{}'::jsonb,
     app_entities     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    message_a2ui     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    pinned_messages  JSONB NOT NULL DEFAULT '[]'::jsonb,
     last_seq         BIGINT NOT NULL DEFAULT 0,
     last_visible_seq BIGINT NOT NULL DEFAULT 0,
     updated_at_ms    BIGINT NOT NULL DEFAULT 0,
     PRIMARY KEY (workspace_id, room_id)
 );
+
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS message_a2ui JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS pinned_messages JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE INDEX IF NOT EXISTS idx_rooms_invite_lookup
     ON rooms (workspace_id, LOWER(invite_code))

@@ -11,6 +11,13 @@ import (
 	"github.com/kannon007/agentic-im/server/internal/domain"
 )
 
+const (
+	maxA2UIActionLen         = 64
+	maxPinnedMessagesPerRoom = 3
+	maxPinLabelRunes         = 60
+	maxMessageA2UIOverlays   = 200
+)
+
 type RecallMessageInput struct {
 	WorkspaceID string
 	RoomID      string
@@ -82,6 +89,127 @@ func clonePayload(src map[string]any) map[string]any {
 	return dst
 }
 
+func deepCloneAny(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		return deepCloneMap(val)
+	case []any:
+		out := make([]any, len(val))
+		for i, item := range val {
+			out[i] = deepCloneAny(item)
+		}
+		return out
+	case []map[string]any:
+		out := make([]map[string]any, len(val))
+		for i, item := range val {
+			out[i] = deepCloneMap(item)
+		}
+		return out
+	case []string:
+		return append([]string(nil), val...)
+	default:
+		return v
+	}
+}
+
+func deepCloneMap(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		dst[k] = deepCloneAny(v)
+	}
+	return dst
+}
+
+func (k *Kernel) loadSingleEvent(ctx context.Context, wsID, roomID string, seq int64) (*domain.RoomEvent, error) {
+	if seq <= 0 {
+		return nil, nil
+	}
+	evs, err := k.drivers.Store.LoadEvents(ctx, wsID, roomID, seq-1, 1)
+	if err != nil {
+		return nil, err
+	}
+	if len(evs) > 0 && evs[0].Seq == seq {
+		ev := evs[0]
+		return &ev, nil
+	}
+	return nil, nil
+}
+
+func (k *Kernel) lookupRoomMsgMeta(ctx context.Context, wsID, roomID string, targetSeq, lastSeq int64) (recalled bool, editedText string, hasEdited bool, err error) {
+	rk := roomKey(wsID, roomID)
+	k.msgIdxMu.Lock()
+	defer k.msgIdxMu.Unlock()
+
+	idx, ok := k.msgIdx[rk]
+	if !ok {
+		idx = &roomMsgIndex{
+			recalled:   make(map[int64]struct{}),
+			editedText: make(map[int64]string),
+		}
+		k.msgIdx[rk] = idx
+	}
+	if idx.scannedUpTo < lastSeq {
+		evs, loadErr := k.drivers.Store.LoadEvents(ctx, wsID, roomID, idx.scannedUpTo, 0)
+		if loadErr != nil {
+			return false, "", false, loadErr
+		}
+		for _, ev := range evs {
+			switch ev.Kind {
+			case domain.EventChatRecalled:
+				if tSeq, ok := toInt64(ev.Payload["target_seq"]); ok && tSeq > 0 {
+					idx.recalled[tSeq] = struct{}{}
+				}
+			case domain.EventChatEdited:
+				if tSeq, ok := toInt64(ev.Payload["target_seq"]); ok && tSeq > 0 {
+					txt, _ := ev.Payload["text"].(string)
+					idx.editedText[tSeq] = txt
+				}
+			}
+		}
+		idx.scannedUpTo = lastSeq
+	}
+	_, recalled = idx.recalled[targetSeq]
+	editedText, hasEdited = idx.editedText[targetSeq]
+	return recalled, editedText, hasEdited, nil
+}
+
+func (k *Kernel) recordRecallInIndex(wsID, roomID string, targetSeq, recallEvSeq int64) {
+	rk := roomKey(wsID, roomID)
+	k.msgIdxMu.Lock()
+	defer k.msgIdxMu.Unlock()
+	idx, ok := k.msgIdx[rk]
+	if !ok {
+		return
+	}
+	idx.recalled[targetSeq] = struct{}{}
+	if recallEvSeq == idx.scannedUpTo+1 {
+		idx.scannedUpTo = recallEvSeq
+	}
+}
+
+func (k *Kernel) recordEditInIndex(wsID, roomID string, targetSeq, editEvSeq int64, text string) {
+	rk := roomKey(wsID, roomID)
+	k.msgIdxMu.Lock()
+	defer k.msgIdxMu.Unlock()
+	idx, ok := k.msgIdx[rk]
+	if !ok {
+		return
+	}
+	idx.editedText[targetSeq] = text
+	if editEvSeq == idx.scannedUpTo+1 {
+		idx.scannedUpTo = editEvSeq
+	}
+}
+
+func (k *Kernel) deleteRoomMsgIndex(wsID, roomID string) {
+	k.msgIdxMu.Lock()
+	delete(k.msgIdx, roomKey(wsID, roomID))
+	k.msgIdxMu.Unlock()
+}
+
 // applyRecallAndEditOverlays applies silent chat.recalled and chat.edited events from
 // both the primary page and any newer room events so paginated windows never leak recalled
 // content or miss newer edits.
@@ -149,6 +277,7 @@ func applyRecallAndEditOverlays(evs, newer []domain.RoomEvent) []domain.RoomEven
 				p["text"] = ""
 				delete(p, "media")
 				delete(p, "file_card")
+				delete(p, "a2ui")
 				delete(p, "edited")
 				delete(p, "edited_at_ms")
 				delete(p, "edited_by")
@@ -210,24 +339,9 @@ func (k *Kernel) RecallMessage(ctx context.Context, in RecallMessageInput) (doma
 		return domain.RoomEvent{}, false, domain.ErrEventNotFound
 	}
 
-	evs, err := k.drivers.Store.LoadEvents(ctx, wsID, in.RoomID, in.TargetSeq-1, 0)
+	targetEv, err := k.loadSingleEvent(ctx, wsID, in.RoomID, in.TargetSeq)
 	if err != nil {
 		return domain.RoomEvent{}, false, err
-	}
-	var targetEv *domain.RoomEvent
-	alreadyRecalled := false
-	for i := range evs {
-		if evs[i].Seq == in.TargetSeq {
-			targetEv = &evs[i]
-		}
-		if evs[i].Kind == domain.EventChatRecalled {
-			if tSeq, ok := toInt64(evs[i].Payload["target_seq"]); ok && tSeq == in.TargetSeq {
-				if in.ClientMsgID != "" && evs[i].ClientMsgID == in.ClientMsgID && evs[i].ActorID == in.ActorID {
-					return evs[i], true, nil
-				}
-				alreadyRecalled = true
-			}
-		}
 	}
 	if targetEv == nil {
 		return domain.RoomEvent{}, false, domain.ErrEventNotFound
@@ -235,7 +349,22 @@ func (k *Kernel) RecallMessage(ctx context.Context, in RecallMessageInput) (doma
 	if targetEv.Kind != domain.EventChatMessage {
 		return domain.RoomEvent{}, false, errors.New("only chat.message events can be recalled")
 	}
+	alreadyRecalled, _, _, err := k.lookupRoomMsgMeta(ctx, wsID, in.RoomID, in.TargetSeq, r.LastSeq)
+	if err != nil {
+		return domain.RoomEvent{}, false, err
+	}
 	if alreadyRecalled {
+		if in.ClientMsgID != "" {
+			if evs, lErr := k.drivers.Store.LoadEvents(ctx, wsID, in.RoomID, in.TargetSeq, 0); lErr == nil {
+				for i := range evs {
+					if evs[i].Kind == domain.EventChatRecalled && evs[i].ClientMsgID == in.ClientMsgID && evs[i].ActorID == in.ActorID {
+						if tSeq, ok := toInt64(evs[i].Payload["target_seq"]); ok && tSeq == in.TargetSeq {
+							return evs[i], true, nil
+						}
+					}
+				}
+			}
+		}
 		return domain.RoomEvent{}, false, domain.ErrAlreadyRecalled
 	}
 
@@ -266,6 +395,39 @@ func (k *Kernel) RecallMessage(ctx context.Context, in RecallMessageInput) (doma
 		}
 	}
 
+	roomDirty := false
+	if _, hasOverlay := r.MessageA2UI[in.TargetSeq]; hasOverlay {
+		delete(r.MessageA2UI, in.TargetSeq)
+		if len(r.MessageA2UI) == 0 {
+			r.MessageA2UI = nil
+		}
+		roomDirty = true
+	}
+	pinsRemoved := false
+	if len(r.PinnedMessages) > 0 {
+		remaining := make([]domain.PinnedMessage, 0, len(r.PinnedMessages))
+		for _, p := range r.PinnedMessages {
+			if p.Seq == in.TargetSeq {
+				pinsRemoved = true
+				continue
+			}
+			remaining = append(remaining, p)
+		}
+		if pinsRemoved {
+			if len(remaining) == 0 {
+				r.PinnedMessages = nil
+			} else {
+				r.PinnedMessages = remaining
+			}
+			roomDirty = true
+		}
+	}
+	if roomDirty {
+		if err := k.drivers.Store.SaveRoom(ctx, r); err != nil {
+			return domain.RoomEvent{}, false, err
+		}
+	}
+
 	actorName := memberName(r, in.ActorID)
 	ev, dedup, err := k.appendAndPublishLocked(ctx, &r, domain.RoomEvent{
 		WorkspaceID: wsID,
@@ -288,6 +450,12 @@ func (k *Kernel) RecallMessage(ctx context.Context, in RecallMessageInput) (doma
 	})
 	if err != nil {
 		return domain.RoomEvent{}, false, err
+	}
+	if !dedup {
+		k.recordRecallInIndex(wsID, in.RoomID, in.TargetSeq, ev.Seq)
+	}
+	if pinsRemoved && !dedup {
+		k.broadcastPinsUpdated(wsID, in.RoomID, in.ActorID, actorName, in.ActorKind, now, clonePinnedMessages(r.PinnedMessages))
 	}
 	return ev, dedup, nil
 }
@@ -329,32 +497,30 @@ func (k *Kernel) EditMessage(ctx context.Context, in EditMessageInput) (domain.R
 		return domain.RoomEvent{}, false, domain.ErrEventNotFound
 	}
 
-	evs, err := k.drivers.Store.LoadEvents(ctx, wsID, in.RoomID, in.TargetSeq-1, 0)
+	targetEv, err := k.loadSingleEvent(ctx, wsID, in.RoomID, in.TargetSeq)
 	if err != nil {
 		return domain.RoomEvent{}, false, err
-	}
-	var targetEv *domain.RoomEvent
-	alreadyRecalled := false
-	for i := range evs {
-		if evs[i].Seq == in.TargetSeq {
-			targetEv = &evs[i]
-		}
-		if evs[i].Kind == domain.EventChatRecalled {
-			if tSeq, ok := toInt64(evs[i].Payload["target_seq"]); ok && tSeq == in.TargetSeq {
-				alreadyRecalled = true
-			}
-		}
-		if evs[i].Kind == domain.EventChatEdited && in.ClientMsgID != "" && evs[i].ClientMsgID == in.ClientMsgID && evs[i].ActorID == in.ActorID {
-			if tSeq, ok := toInt64(evs[i].Payload["target_seq"]); ok && tSeq == in.TargetSeq {
-				return evs[i], true, nil
-			}
-		}
 	}
 	if targetEv == nil {
 		return domain.RoomEvent{}, false, domain.ErrEventNotFound
 	}
 	if targetEv.Kind != domain.EventChatMessage {
 		return domain.RoomEvent{}, false, errors.New("only chat.message events can be edited")
+	}
+	alreadyRecalled, _, hasEdited, err := k.lookupRoomMsgMeta(ctx, wsID, in.RoomID, in.TargetSeq, r.LastSeq)
+	if err != nil {
+		return domain.RoomEvent{}, false, err
+	}
+	if in.ClientMsgID != "" && hasEdited {
+		if evs, lErr := k.drivers.Store.LoadEvents(ctx, wsID, in.RoomID, in.TargetSeq, 0); lErr == nil {
+			for i := range evs {
+				if evs[i].Kind == domain.EventChatEdited && evs[i].ClientMsgID == in.ClientMsgID && evs[i].ActorID == in.ActorID {
+					if tSeq, ok := toInt64(evs[i].Payload["target_seq"]); ok && tSeq == in.TargetSeq {
+						return evs[i], true, nil
+					}
+				}
+			}
+		}
 	}
 	if alreadyRecalled {
 		return domain.RoomEvent{}, false, domain.ErrAlreadyRecalled
@@ -388,6 +554,9 @@ func (k *Kernel) EditMessage(ctx context.Context, in EditMessageInput) (domain.R
 	})
 	if err != nil {
 		return domain.RoomEvent{}, false, err
+	}
+	if !dedup {
+		k.recordEditInIndex(wsID, in.RoomID, in.TargetSeq, ev.Seq, in.Text)
 	}
 	return ev, dedup, nil
 }
@@ -464,6 +633,7 @@ func (k *Kernel) SearchMessages(ctx context.Context, in SearchMessagesInput) ([]
 			return nil, err
 		}
 		evs = applyRecallAndEditOverlays(evs, nil)
+		evs = applyMessageA2UIOverlay(evs, r.MessageA2UI)
 		for _, ev := range evs {
 			if ev.Kind == domain.EventChatRecalled || ev.Kind == domain.EventChatEdited {
 				continue

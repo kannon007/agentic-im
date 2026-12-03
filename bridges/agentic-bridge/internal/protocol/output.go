@@ -25,6 +25,7 @@ const (
 	ReplyText         ReplyKind = "text"
 	ReplyPlayableHTML ReplyKind = "playable_html"
 	ReplyPlayableURL  ReplyKind = "playable_url"
+	ReplyA2UI         ReplyKind = "a2ui"
 )
 
 type ParsedReply struct {
@@ -38,6 +39,7 @@ type ParsedReply struct {
 	PosterContentType string
 	EntryURL          string
 	AspectRatio       float64
+	A2UI              map[string]any
 }
 
 var (
@@ -48,7 +50,7 @@ var (
 )
 
 // ParseAgentOutput inspects $OPENIM_OUTPUT_DIR manifests (playable.json / index.html)
-// and fenced directives in CLI stdout (openim-playable-url, openim-playable-html, or full HTML),
+// and fenced directives in CLI stdout (openim-a2ui, openim-playable-url, openim-playable-html, or full HTML),
 // falling back to plain text.
 func ParseAgentOutput(stdoutText, outputDir string) ParsedReply {
 	normalized := strings.TrimSpace(strings.ReplaceAll(stdoutText, "\r\n", "\n"))
@@ -56,6 +58,12 @@ func ParseAgentOutput(stdoutText, outputDir string) ParsedReply {
 	if strings.TrimSpace(outputDir) != "" {
 		if manifestReply, ok := parseOutputDirManifest(outputDir, normalized); ok {
 			return manifestReply
+		}
+	}
+
+	if start, end, _, body, ok := findFencedBlock(normalized, "openim-a2ui"); ok {
+		if a2uiReply, valid := parseA2UIJSON(body, stripSpan(normalized, start, end)); valid {
+			return a2uiReply
 		}
 	}
 
@@ -311,6 +319,49 @@ func stripSpan(text string, start, end int) string {
 	default:
 		return after
 	}
+}
+
+func parseA2UIJSON(body, proseCaption string) (ParsedReply, bool) {
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return ParsedReply{}, false
+	}
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &raw); err != nil || raw == nil {
+		return ParsedReply{}, false
+	}
+	tpl, ok := raw["template"].(map[string]any)
+	if !ok || len(tpl) == 0 {
+		return ParsedReply{}, false
+	}
+	nodeType, _ := tpl["type"].(string)
+	if strings.TrimSpace(nodeType) == "" {
+		return ParsedReply{}, false
+	}
+	data := map[string]any{}
+	if rawData, exists := raw["data"]; exists && rawData != nil {
+		dm, ok := rawData.(map[string]any)
+		if !ok {
+			return ParsedReply{}, false
+		}
+		data = dm
+	}
+	caption := strings.TrimSpace(proseCaption)
+	if caption == "" {
+		if c, ok := raw["caption"].(string); ok {
+			caption = strings.TrimSpace(c)
+		} else if t, ok := raw["text"].(string); ok {
+			caption = strings.TrimSpace(t)
+		}
+	}
+	return ParsedReply{
+		Kind:    ReplyA2UI,
+		Caption: caption,
+		A2UI: map[string]any{
+			"template": tpl,
+			"data":     data,
+		},
+	}, true
 }
 
 func parsePlayableURLJSON(body, fallbackCaption string) (ParsedReply, bool) {

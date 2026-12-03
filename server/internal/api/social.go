@@ -92,6 +92,7 @@ func (s *Server) handleAcceptFriendRequest(w http.ResponseWriter, r *http.Reques
 		writeErr(w, mapDomainStatus(err), err)
 		return
 	}
+	res.Room = sanitizeAPIRoom(res.Room)
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -167,7 +168,7 @@ func (s *Server) handleAddRoomMembers(w http.ResponseWriter, r *http.Request, p 
 		writeErr(w, mapDomainStatus(err), err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"room": room})
+	writeJSON(w, http.StatusOK, map[string]any{"room": sanitizeAPIRoom(room)})
 }
 
 func (s *Server) handleRemoveRoomMember(w http.ResponseWriter, r *http.Request, p auth.Principal) {
@@ -179,7 +180,7 @@ func (s *Server) handleRemoveRoomMember(w http.ResponseWriter, r *http.Request, 
 		writeErr(w, mapDomainStatus(err), err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"room": room})
+	writeJSON(w, http.StatusOK, map[string]any{"room": sanitizeAPIRoom(room)})
 }
 
 func (s *Server) handleLeaveRoom(w http.ResponseWriter, r *http.Request, p auth.Principal) {
@@ -199,7 +200,7 @@ func (s *Server) handleLeaveRoom(w http.ResponseWriter, r *http.Request, p auth.
 		writeErr(w, mapDomainStatus(err), err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"room": room})
+	writeJSON(w, http.StatusOK, map[string]any{"room": sanitizeAPIRoom(room)})
 }
 
 func (s *Server) handleDissolveRoom(w http.ResponseWriter, r *http.Request, p auth.Principal) {
@@ -219,7 +220,7 @@ func (s *Server) handleDissolveRoom(w http.ResponseWriter, r *http.Request, p au
 		writeErr(w, mapDomainStatus(err), err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"room": room})
+	writeJSON(w, http.StatusOK, map[string]any{"room": sanitizeAPIRoom(room)})
 }
 
 func (s *Server) handleUpdateRoomProfile(w http.ResponseWriter, r *http.Request, p auth.Principal) {
@@ -244,7 +245,7 @@ func (s *Server) handleUpdateRoomProfile(w http.ResponseWriter, r *http.Request,
 		writeErr(w, mapDomainStatus(err), err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"room": room})
+	writeJSON(w, http.StatusOK, map[string]any{"room": sanitizeAPIRoom(room)})
 }
 
 func (s *Server) handleUpdateRoomMemberRole(w http.ResponseWriter, r *http.Request, p auth.Principal) {
@@ -266,7 +267,7 @@ func (s *Server) handleUpdateRoomMemberRole(w http.ResponseWriter, r *http.Reque
 		writeErr(w, mapDomainStatus(err), err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"room": room})
+	writeJSON(w, http.StatusOK, map[string]any{"room": sanitizeAPIRoom(room)})
 }
 
 func (s *Server) handleTransferRoomOwner(w http.ResponseWriter, r *http.Request, p auth.Principal) {
@@ -287,7 +288,7 @@ func (s *Server) handleTransferRoomOwner(w http.ResponseWriter, r *http.Request,
 		writeErr(w, mapDomainStatus(err), err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"room": room})
+	writeJSON(w, http.StatusOK, map[string]any{"room": sanitizeAPIRoom(room)})
 }
 
 func (s *Server) handleGenerateRoomInviteCode(w http.ResponseWriter, r *http.Request, p auth.Principal) {
@@ -309,7 +310,7 @@ func (s *Server) handleGenerateRoomInviteCode(w http.ResponseWriter, r *http.Req
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"invite_code": code,
-		"room":        room,
+		"room":        sanitizeAPIRoom(room),
 	})
 }
 
@@ -330,7 +331,7 @@ func (s *Server) handleJoinRoomByCode(w http.ResponseWriter, r *http.Request, p 
 		writeErr(w, mapDomainStatus(err), err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"room": room})
+	writeJSON(w, http.StatusOK, map[string]any{"room": sanitizeAPIRoom(room)})
 }
 
 // --- Room Preferences Endpoints ---

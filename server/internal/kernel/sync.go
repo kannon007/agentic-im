@@ -52,7 +52,7 @@ func (k *Kernel) MeSync(ctx context.Context, wsID, userID string, afterPts int64
 			unread = 0
 		}
 		summaries = append(summaries, RoomUnreadSummary{
-			Room:        r,
+			Room:        sanitizeOutboundRoom(r),
 			UnreadCount: unread,
 			ReadSeq:     readSeq,
 		})
@@ -86,7 +86,7 @@ func (k *Kernel) ListUserRoomsWithUnread(ctx context.Context, wsID, userID strin
 			unread = 0
 		}
 		out = append(out, RoomUnreadSummary{
-			Room:        r,
+			Room:        sanitizeOutboundRoom(r),
 			UnreadCount: unread,
 			ReadSeq:     readSeq,
 		})

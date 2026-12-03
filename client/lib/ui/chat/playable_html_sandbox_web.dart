@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
 import 'dart:typed_data';
 import 'dart:ui_web' as ui_web;
 
@@ -22,6 +23,9 @@ external String _createObjectUrl(_JsBlob blob);
 
 @JS('URL.revokeObjectURL')
 external void _revokeObjectUrl(String url);
+
+@JS('Object.is')
+external bool _jsObjectIs(JSAny? a, JSAny? b);
 
 extension type _JsStyle._(JSObject _) implements JSObject {
   external set width(String value);
@@ -51,6 +55,13 @@ extension type _JsWindow._(JSObject _) implements JSObject {
   external _JsWindow? open(String url, String target, [String features]);
   external set opener(JSAny? value);
   external void focus();
+  external void addEventListener(String type, JSFunction listener);
+  external void removeEventListener(String type, JSFunction listener);
+}
+
+extension type _JsMessageEvent._(JSObject _) implements JSObject {
+  external JSAny? get data;
+  external JSAny? get source;
 }
 
 @JS('Blob')
@@ -69,6 +80,7 @@ extension type _JsIframeElement._(JSObject _) implements _JsElement {
   external set src(String value);
   external set srcdoc(String value);
   external set referrerPolicy(String value);
+  external JSAny? get contentWindow;
 }
 
 const int _maxExternalTabBlobUrls = 16;
@@ -131,11 +143,13 @@ Widget buildPlayableHtmlPlayerImpl({
   String? htmlContent,
   String? sourceUrl,
   required String title,
+  void Function(String text)? onDraftShare,
 }) {
   return _WebPlayableHtmlPlayer(
     htmlContent: htmlContent,
     sourceUrl: sourceUrl,
     title: title,
+    onDraftShare: onDraftShare,
   );
 }
 
@@ -144,11 +158,13 @@ class _WebPlayableHtmlPlayer extends StatefulWidget {
     this.htmlContent,
     this.sourceUrl,
     required this.title,
+    this.onDraftShare,
   });
 
   final String? htmlContent;
   final String? sourceUrl;
   final String title;
+  final void Function(String text)? onDraftShare;
 
   @override
   State<_WebPlayableHtmlPlayer> createState() => _WebPlayableHtmlPlayerState();
@@ -159,11 +175,53 @@ class _WebPlayableHtmlPlayerState extends State<_WebPlayableHtmlPlayer> {
   _JsIframeElement? _iframe;
   JSFunction? _loadListener;
   JSFunction? _mouseLeaveListener;
+  JSFunction? _messageListener;
 
   @override
   void initState() {
     super.initState();
+    _attachMessageListener();
     _registerFactory();
+  }
+
+  void _attachMessageListener() {
+    if (_messageListener != null) return;
+    _messageListener = ((_JsMessageEvent event) {
+      try {
+        final callback = widget.onDraftShare;
+        if (callback == null || !mounted) return;
+        final cw = _iframe?.contentWindow;
+        if (cw == null || !_jsObjectIs(event.source, cw)) return;
+        final rawData = event.data;
+        if (rawData == null || !rawData.isA<JSObject>()) return;
+        final obj = rawData as JSObject;
+        final rawType = obj.getProperty<JSAny?>('type'.toJS);
+        if (rawType == null || !rawType.isA<JSString>()) return;
+        if ((rawType as JSString).toDart != 'openim:draft') return;
+        final rawText = obj.getProperty<JSAny?>('text'.toJS);
+        if (rawText == null || !rawText.isA<JSString>()) return;
+        final draftText = parseSandboxDraftMessage(<String, dynamic>{
+          'type': 'openim:draft',
+          'text': (rawText as JSString).toDart,
+        });
+        if (draftText != null) {
+          callback(draftText);
+        }
+      } catch (_) {
+        // Ignore malformed or unrelated cross-origin postMessage events.
+      }
+    }).toJS;
+    _window.addEventListener('message', _messageListener!);
+  }
+
+  void _detachMessageListener() {
+    final listener = _messageListener;
+    _messageListener = null;
+    if (listener != null) {
+      try {
+        _window.removeEventListener('message', listener);
+      } catch (_) {}
+    }
   }
 
   @override
@@ -256,6 +314,7 @@ class _WebPlayableHtmlPlayerState extends State<_WebPlayableHtmlPlayer> {
 
   @override
   void dispose() {
+    _detachMessageListener();
     _cleanupIframe();
     super.dispose();
   }

@@ -136,6 +136,108 @@ func (c *Client) PostMessage(ctx context.Context, roomID string, in PostMessageR
 	return out, err
 }
 
+func (c *Client) PatchMessageA2UIData(
+	ctx context.Context,
+	wsID, roomID string,
+	seq int64,
+	expectedVersion *int,
+	data map[string]any,
+	template map[string]any,
+) (map[string]any, error) {
+	roomID = strings.TrimSpace(roomID)
+	if roomID == "" {
+		return nil, errors.New("room_id is required")
+	}
+	if seq <= 0 {
+		return nil, errors.New("seq must be positive")
+	}
+	if strings.TrimSpace(wsID) == "" {
+		wsID = c.WorkspaceID
+	}
+	u := fmt.Sprintf("%s/v1/rooms/%s/events/%d/a2ui-data",
+		c.ServerURL,
+		url.PathEscape(roomID),
+		seq,
+	)
+	body := map[string]any{
+		"workspace_id": wsID,
+	}
+	if expectedVersion != nil {
+		body["expected_version"] = *expectedVersion
+	}
+	if data != nil {
+		body["data"] = data
+	}
+	if template != nil {
+		body["template"] = template
+	}
+	var out map[string]any
+	if err := c.doJSON(ctx, http.MethodPatch, u, body, &out); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = map[string]any{}
+	}
+	return out, nil
+}
+
+func (c *Client) PinMessage(ctx context.Context, roomID string, seq int64, label string, expiresAtMsOpt ...int64) ([]PinnedMessage, error) {
+	roomID = strings.TrimSpace(roomID)
+	if roomID == "" {
+		return nil, errors.New("room_id is required")
+	}
+	if seq <= 0 {
+		return nil, errors.New("seq must be positive")
+	}
+	u := fmt.Sprintf("%s/v1/rooms/%s/pins", c.ServerURL, url.PathEscape(roomID))
+	body := map[string]any{
+		"workspace_id": c.WorkspaceID,
+		"seq":          seq,
+	}
+	if trimmed := strings.TrimSpace(label); trimmed != "" {
+		body["label"] = trimmed
+	}
+	if len(expiresAtMsOpt) > 0 && expiresAtMsOpt[0] > 0 {
+		body["expires_at_ms"] = expiresAtMsOpt[0]
+	}
+	var resp struct {
+		PinnedMessages []PinnedMessage `json:"pinned_messages"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, u, body, &resp); err != nil {
+		return nil, err
+	}
+	if resp.PinnedMessages == nil {
+		resp.PinnedMessages = []PinnedMessage{}
+	}
+	return resp.PinnedMessages, nil
+}
+
+func (c *Client) UnpinMessage(ctx context.Context, roomID string, seq int64) ([]PinnedMessage, error) {
+	roomID = strings.TrimSpace(roomID)
+	if roomID == "" {
+		return nil, errors.New("room_id is required")
+	}
+	if seq <= 0 {
+		return nil, errors.New("seq must be positive")
+	}
+	u := fmt.Sprintf("%s/v1/rooms/%s/pins/%d?workspace_id=%s",
+		c.ServerURL,
+		url.PathEscape(roomID),
+		seq,
+		url.QueryEscape(c.WorkspaceID),
+	)
+	var resp struct {
+		PinnedMessages []PinnedMessage `json:"pinned_messages"`
+	}
+	if err := c.doJSON(ctx, http.MethodDelete, u, nil, &resp); err != nil {
+		return nil, err
+	}
+	if resp.PinnedMessages == nil {
+		resp.PinnedMessages = []PinnedMessage{}
+	}
+	return resp.PinnedMessages, nil
+}
+
 func (c *Client) UploadArtifact(ctx context.Context, roomID, filename, contentType string, data []byte) (UploadedArtifact, error) {
 	u := fmt.Sprintf("%s/v1/rooms/%s/artifacts?workspace_id=%s",
 		c.ServerURL,
@@ -335,6 +437,20 @@ func (c *Client) TransitionAppEntity(ctx context.Context, roomID, appID, entityI
 	}
 	err := c.doJSON(ctx, http.MethodPost, u, body, &resp)
 	return resp.Event, err
+}
+
+func (c *Client) DeleteAppEntity(ctx context.Context, wsID, roomID, appID, entityID string) error {
+	if strings.TrimSpace(wsID) == "" {
+		wsID = c.WorkspaceID
+	}
+	u := fmt.Sprintf("%s/v1/rooms/%s/apps/%s/entities/%s?workspace_id=%s",
+		c.ServerURL,
+		url.PathEscape(roomID),
+		url.PathEscape(appID),
+		url.PathEscape(entityID),
+		url.QueryEscape(wsID),
+	)
+	return c.doJSON(ctx, http.MethodDelete, u, nil, nil)
 }
 
 // SendEphemeralDraft emits an ephemeral draft frame over a short-lived WebSocket connection

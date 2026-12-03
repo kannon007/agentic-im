@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -63,6 +64,10 @@ func Start(client *imclient.Client) (*Server, error) {
 	mux.HandleFunc("POST /task/upload", s.withTurnAuth(s.handleUpload))
 	mux.HandleFunc("GET /task/apps/{appId}/entities", s.withTurnAuth(s.handleGetAppEntities))
 	mux.HandleFunc("POST /task/apps/{appId}/entities", s.withTurnAuth(s.handleUpsertAppEntity))
+	mux.HandleFunc("POST /task/send-a2ui", s.withTurnAuth(s.handleSendA2UI))
+	mux.HandleFunc("PATCH /task/events/{seq}/a2ui-data", s.withTurnAuth(s.handlePatchMessageA2UIData))
+	mux.HandleFunc("POST /task/pins", s.withTurnAuth(s.handlePinMessage))
+	mux.HandleFunc("DELETE /task/pins/{seq}", s.withTurnAuth(s.handleUnpinMessage))
 
 	s.http = &http.Server{
 		Handler:           mux,
@@ -199,7 +204,7 @@ func (s *Server) handleAskApproval(w http.ResponseWriter, r *http.Request, reg *
 		ExpiresAtMs: expiresAt,
 	})
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		writeUpstreamError(w, err)
 		return
 	}
 	if !wait {
@@ -314,7 +319,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, reg *TurnR
 
 	up, err := s.client.UploadArtifact(reg.Ctx, reg.RoomID, filename, ct, data)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		writeUpstreamError(w, err)
 		return
 	}
 
@@ -347,7 +352,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, reg *TurnR
 			Payload:  map[string]any{"attachment": att},
 		})
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			writeUpstreamError(w, err)
 			return
 		}
 	}
@@ -368,7 +373,7 @@ func (s *Server) handleGetAppEntities(w http.ResponseWriter, r *http.Request, re
 	}
 	res, err := s.client.GetAppEntities(reg.Ctx, reg.RoomID, appID)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		writeUpstreamError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -389,6 +394,7 @@ func (s *Server) handleUpsertAppEntity(w http.ResponseWriter, r *http.Request, r
 		ExpectedVersion  *int           `json:"expected_version"`
 		MicroCapsuleText string         `json:"micro_capsule_text"`
 		SourceSeq        int64          `json:"source_seq"`
+		ExpiresAtMs      int64          `json:"expires_at_ms"`
 		ClientMsgID      string         `json:"client_msg_id"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
@@ -403,7 +409,7 @@ func (s *Server) handleUpsertAppEntity(w http.ResponseWriter, r *http.Request, r
 		}
 		ev, err := s.client.TransitionAppEntity(reg.Ctx, reg.RoomID, appID, req.EntityID, nextSt, req.ExpectedVersion)
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			writeUpstreamError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"event": ev})
@@ -411,16 +417,26 @@ func (s *Server) handleUpsertAppEntity(w http.ResponseWriter, r *http.Request, r
 	}
 
 	expectedVer := req.ExpectedVersion
-	if expectedVer == nil && req.EntityID != "" {
+	expiresAtMs := req.ExpiresAtMs
+	sourceSeq := req.SourceSeq
+	if req.EntityID != "" && (expectedVer == nil || expiresAtMs == 0 || sourceSeq == 0) {
 		if snap, err := s.client.GetAppEntities(reg.Ctx, reg.RoomID, appID); err == nil {
 			v := 0
 			for _, ent := range snap.Entities {
 				if ent.EntityID == req.EntityID {
 					v = ent.Version
+					if expiresAtMs == 0 && ent.ExpiresAtMs > 0 {
+						expiresAtMs = ent.ExpiresAtMs
+					}
+					if sourceSeq == 0 && ent.SourceSeq > 0 {
+						sourceSeq = ent.SourceSeq
+					}
 					break
 				}
 			}
-			expectedVer = &v
+			if expectedVer == nil {
+				expectedVer = &v
+			}
 		}
 	}
 
@@ -428,19 +444,183 @@ func (s *Server) handleUpsertAppEntity(w http.ResponseWriter, r *http.Request, r
 		ClientMsgID:     req.ClientMsgID,
 		ExpectedVersion: expectedVer,
 		Entity: imclient.AppEntity{
-			EntityID:  req.EntityID,
-			AppID:     appID,
-			Status:    req.Status,
-			Fields:    req.Fields,
-			SourceSeq: req.SourceSeq,
+			EntityID:    req.EntityID,
+			AppID:       appID,
+			Status:      req.Status,
+			Fields:      req.Fields,
+			SourceSeq:   sourceSeq,
+			ExpiresAtMs: expiresAtMs,
 		},
 		MicroCapsuleText: req.MicroCapsuleText,
 	})
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		writeUpstreamError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleSendA2UI(w http.ResponseWriter, r *http.Request, reg *TurnRegistration) {
+	var req struct {
+		Text        string         `json:"text"`
+		ReplyToSeq  *int64         `json:"reply_to_seq"`
+		Template    map[string]any `json:"template"`
+		Data        map[string]any `json:"data"`
+		A2UI        map[string]any `json:"a2ui"`
+		ExpiresAtMs int64          `json:"expires_at_ms"`
+		ClientMsgID string         `json:"client_msg_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	a2ui := req.A2UI
+	if a2ui == nil && (req.Template != nil || req.Data != nil) {
+		a2ui = map[string]any{}
+		if req.Template != nil {
+			a2ui["template"] = req.Template
+		}
+		if req.Data != nil {
+			a2ui["data"] = req.Data
+		}
+	}
+	if a2ui != nil && req.ExpiresAtMs > 0 {
+		if _, exists := a2ui["expires_at_ms"]; !exists {
+			a2ui["expires_at_ms"] = req.ExpiresAtMs
+		}
+	}
+	if a2ui == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "a2ui or template is required"})
+		return
+	}
+	tpl, ok := a2ui["template"].(map[string]any)
+	if !ok || len(tpl) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "a2ui.template must be a non-empty object"})
+		return
+	}
+	if rawData, exists := a2ui["data"]; !exists || rawData == nil {
+		a2ui["data"] = map[string]any{}
+	} else if _, ok := rawData.(map[string]any); !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "a2ui.data must be a JSON object"})
+		return
+	}
+
+	// Strictly bound to reg.RoomID (any caller-supplied room_id is ignored).
+	msgResp, err := s.client.PostMessage(reg.Ctx, reg.RoomID, imclient.PostMessageRequest{
+		ClientMsgID: strings.TrimSpace(req.ClientMsgID),
+		ReplyToSeq:  req.ReplyToSeq,
+		Text:        strings.TrimSpace(req.Text),
+		HopCount:    1,
+		A2UI:        a2ui,
+	})
+	if err != nil {
+		writeUpstreamError(w, err)
+		return
+	}
+	out := map[string]any{
+		"room_id": reg.RoomID,
+		"events":  msgResp.Events,
+	}
+	if len(msgResp.Events) > 0 {
+		out["seq"] = msgResp.Events[0].Seq
+	}
+	writeJSON(w, http.StatusCreated, out)
+}
+
+func (s *Server) handlePatchMessageA2UIData(w http.ResponseWriter, r *http.Request, reg *TurnRegistration) {
+	seq, err := strconv.ParseInt(strings.TrimSpace(r.PathValue("seq")), 10, 64)
+	if err != nil || seq <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "valid positive seq is required"})
+		return
+	}
+	var req struct {
+		ExpectedVersion *int           `json:"expected_version"`
+		Data            map[string]any `json:"data"`
+		Template        map[string]any `json:"template"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if req.Data == nil && req.Template == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "data or template is required"})
+		return
+	}
+
+	// Strictly bound to reg.RoomID (any caller-supplied room_id is ignored).
+	res, err := s.client.PatchMessageA2UIData(reg.Ctx, "", reg.RoomID, seq, req.ExpectedVersion, req.Data, req.Template)
+	if err != nil {
+		writeUpstreamError(w, err)
+		return
+	}
+	if _, exists := res["room_id"]; !exists {
+		res["room_id"] = reg.RoomID
+	}
+	if _, exists := res["seq"]; !exists {
+		res["seq"] = seq
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handlePinMessage(w http.ResponseWriter, r *http.Request, reg *TurnRegistration) {
+	var req struct {
+		Seq         int64  `json:"seq"`
+		Label       string `json:"label"`
+		ExpiresAtMs int64  `json:"expires_at_ms"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if req.Seq <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "valid positive seq is required"})
+		return
+	}
+
+	// Strictly bound to reg.RoomID (any caller-supplied room_id is ignored).
+	pins, err := s.client.PinMessage(reg.Ctx, reg.RoomID, req.Seq, req.Label, req.ExpiresAtMs)
+	if err != nil {
+		writeUpstreamError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"room_id":         reg.RoomID,
+		"seq":             req.Seq,
+		"pinned_messages": pins,
+	})
+}
+
+func (s *Server) handleUnpinMessage(w http.ResponseWriter, r *http.Request, reg *TurnRegistration) {
+	seq, err := strconv.ParseInt(strings.TrimSpace(r.PathValue("seq")), 10, 64)
+	if err != nil || seq <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "valid positive seq is required"})
+		return
+	}
+
+	// Strictly bound to reg.RoomID (any caller-supplied room_id is ignored).
+	pins, err := s.client.UnpinMessage(reg.Ctx, reg.RoomID, seq)
+	if err != nil {
+		writeUpstreamError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"room_id":         reg.RoomID,
+		"seq":             seq,
+		"pinned_messages": pins,
+	})
+}
+
+func writeUpstreamError(w http.ResponseWriter, err error) {
+	var httpErr *imclient.HTTPStatusError
+	if errors.As(err, &httpErr) && httpErr.StatusCode >= 400 && httpErr.StatusCode < 500 {
+		writeJSON(w, httpErr.StatusCode, map[string]any{
+			"error":  httpErr.Body,
+			"status": httpErr.StatusCode,
+		})
+		return
+	}
+	writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 }
 
 func inferMediaKind(contentType, filename string) string {

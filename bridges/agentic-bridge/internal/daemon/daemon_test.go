@@ -32,6 +32,16 @@ type fakeRoomMessage struct {
 	RoomID  string         `json:"room_id"`
 	Text    string         `json:"text"`
 	Payload map[string]any `json:"payload"`
+	A2UI    map[string]any `json:"a2ui,omitempty"`
+}
+
+type fakeA2UIPatch struct {
+	RoomID          string         `json:"room_id"`
+	Seq             int64          `json:"seq"`
+	WorkspaceID     string         `json:"workspace_id"`
+	ExpectedVersion *int           `json:"expected_version"`
+	Data            map[string]any `json:"data"`
+	Template        map[string]any `json:"template"`
 }
 
 type fakeDaemonServer struct {
@@ -46,6 +56,8 @@ type fakeDaemonServer struct {
 	nextSeq         atomic.Int64
 	ackedSeqs       []int64
 	postedMessages  []fakeRoomMessage
+	a2uiPatches     []fakeA2UIPatch
+	a2uiVersions    map[int64]int
 	streamFrames    []imclient.EphemeralFrame
 	uploadedBlobs   map[string][]byte
 	cardCreatedRoom string
@@ -87,6 +99,7 @@ func newFakeDaemonServer(t *testing.T) *fakeDaemonServer {
 		t:             t,
 		artifacts:     map[string][]byte{"art_img_1": {0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}},
 		cardStatus:    make(map[int64]imclient.BotCardStatus),
+		a2uiVersions:  make(map[int64]int),
 		uploadedBlobs: make(map[string][]byte),
 		wsConnected:   make(chan struct{}, 4),
 		rooms: []imclient.Room{
@@ -124,16 +137,58 @@ func newFakeDaemonServer(t *testing.T) *fakeDaemonServer {
 		roomID := r.PathValue("roomId")
 		var req imclient.PostMessageRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
+		seq := f.nextSeq.Add(1)
 		f.mu.Lock()
 		f.postedMessages = append(f.postedMessages, fakeRoomMessage{
 			RoomID:  roomID,
 			Text:    req.Text,
 			Payload: req.Payload,
+			A2UI:    req.A2UI,
 		})
+		if req.A2UI != nil {
+			f.a2uiVersions[seq] = 1
+		}
 		f.mu.Unlock()
-		seq := f.nextSeq.Add(1)
 		_ = json.NewEncoder(w).Encode(imclient.PostMessageResponse{
 			Events: []imclient.RoomEvent{{RoomID: roomID, Seq: seq, Kind: imclient.EventChatMessage}},
+		})
+	})
+	mux.HandleFunc("PATCH /v1/rooms/{roomId}/events/{seq}/a2ui-data", func(w http.ResponseWriter, r *http.Request) {
+		roomID := r.PathValue("roomId")
+		seq, _ := strconv.ParseInt(r.PathValue("seq"), 10, 64)
+		var req struct {
+			WorkspaceID     string         `json:"workspace_id"`
+			ExpectedVersion *int           `json:"expected_version"`
+			Data            map[string]any `json:"data"`
+			Template        map[string]any `json:"template"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		f.mu.Lock()
+		curVer := f.a2uiVersions[seq]
+		if curVer == 0 {
+			curVer = 1
+		}
+		if req.ExpectedVersion != nil && *req.ExpectedVersion != curVer {
+			f.mu.Unlock()
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "version conflict", "current_version": curVer})
+			return
+		}
+		nextVer := curVer + 1
+		f.a2uiVersions[seq] = nextVer
+		f.a2uiPatches = append(f.a2uiPatches, fakeA2UIPatch{
+			RoomID:          roomID,
+			Seq:             seq,
+			WorkspaceID:     req.WorkspaceID,
+			ExpectedVersion: req.ExpectedVersion,
+			Data:            req.Data,
+			Template:        req.Template,
+		})
+		f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"target_seq":   seq,
+			"a2ui_version": nextVer,
+			"data":         req.Data,
 		})
 	})
 	mux.HandleFunc("POST /v1/rooms/{roomId}/artifacts", func(w http.ResponseWriter, r *http.Request) {
@@ -627,6 +682,542 @@ func TestDaemonSerializationHeartbeatResetAttachmentsDeferredAckAndTaskAPI(t *te
 	srv.mu.Unlock()
 	if msgsAfterCancel != msgsBeforeCancel {
 		t.Fatalf("canceled turn must not commit a chat message")
+	}
+
+	cancel()
+	select {
+	case <-runDone:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("daemon Run did not exit cleanly after cancel")
+	}
+}
+
+func TestDaemonMultiSkillHandleAllMessagesAndSilentNoReply(t *testing.T) {
+	srv := newFakeDaemonServer(t)
+	srv.mu.Lock()
+	srv.rooms[0].Members = append(srv.rooms[0].Members, imclient.RoomMember{
+		ID:   "bot_other",
+		Name: "其他机器人",
+		Kind: imclient.ActorBot,
+	})
+	srv.mu.Unlock()
+
+	tmp := t.TempDir()
+	skill1 := filepath.Join(tmp, "skill1.md")
+	skill2 := filepath.Join(tmp, "skill2.md")
+	if err := os.WriteFile(skill1, []byte("# Skill One\nReply with [NO_REPLY] when silent."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skill2, []byte("# Skill Two\nCapture stock notes silently."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	multiSkill := skill1 + " , , " + skill2
+
+	var mu sync.Mutex
+	var seenPrompts []string
+	var seenMentionEnv []string
+	var callCount atomic.Int32
+
+	ad := &scriptAdapter{
+		name: "codex",
+		fn: func(ctx context.Context, req adapter.RunRequest) (adapter.RunResult, error) {
+			n := callCount.Add(1)
+			mu.Lock()
+			seenPrompts = append(seenPrompts, req.Prompt)
+			seenMentionEnv = append(seenMentionEnv, req.ExtraEnv["OPENIM_IS_MENTIONED"])
+			mu.Unlock()
+
+			switch n {
+			case 1:
+				// Passive non-mentioned turn -> returns [NO_REPLY]
+				return adapter.RunResult{FinalText: "  [NO_REPLY] \n"}, nil
+			case 2:
+				// Passive non-mentioned turn -> returns empty string (silent)
+				return adapter.RunResult{FinalText: "   "}, nil
+			case 3:
+				// Passive non-mentioned turn -> returns real reply text
+				return adapter.RunResult{FinalText: "已为你记录这条群聊要点"}, nil
+			default:
+				// Mentioned turn -> returns [NO_REPLY]
+				return adapter.RunResult{FinalText: "[NO_REPLY]"}, nil
+			}
+		},
+	}
+
+	turnDone := make(chan int64, 8)
+	d, err := daemon.New(daemon.Config{
+		ServerURL:         srv.ts.URL,
+		BotID:             "bot_1",
+		BotKey:            "oim_bot_test_key",
+		Adapter:           ad,
+		SkillFile:         multiSkill,
+		HandleAllMessages: true,
+		WorkDir:           tmp,
+		SessionFile:       filepath.Join(tmp, "sessions.json"),
+		HeartbeatInterval: 60 * time.Millisecond,
+		StreamThrottle:    20 * time.Millisecond,
+		DisableTaskAPI:    true,
+		OnTurnDone: func(_ string, seq int64, _ error) {
+			turnDone <- seq
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan error, 1)
+	go func() { runDone <- d.Run(ctx) }()
+
+	select {
+	case <-srv.wsConnected:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("daemon did not connect WS in time")
+	}
+
+	// 1. Self message -> ignored
+	srv.pushDelivery(imclient.BotDelivery{
+		BotID:       "bot_1",
+		RoomID:      "room_1",
+		IsMentioned: false,
+		Event: imclient.RoomEvent{
+			RoomID:    "room_1",
+			Seq:       10,
+			Kind:      imclient.EventChatMessage,
+			ActorID:   "bot_1",
+			ActorKind: imclient.ActorBot,
+			Payload:   map[string]any{"text": "self echo"},
+		},
+	})
+
+	// 2. Other bot message (explicit ActorKind=bot) -> skipped & ACKed, never invokes adapter
+	srv.pushDelivery(imclient.BotDelivery{
+		BotID:       "bot_1",
+		RoomID:      "room_1",
+		IsMentioned: false,
+		Event: imclient.RoomEvent{
+			RoomID:    "room_1",
+			Seq:       11,
+			Kind:      imclient.EventChatMessage,
+			ActorID:   "bot_other",
+			ActorKind: imclient.ActorBot,
+			Payload:   map[string]any{"text": "other bot chatter"},
+		},
+	})
+
+	// 3. Non-mentioned human message -> handled, returns [NO_REPLY] (silent + ACKed + no stream frame)
+	srv.pushDelivery(imclient.BotDelivery{
+		BotID:       "bot_1",
+		RoomID:      "room_1",
+		IsMentioned: false,
+		Event: imclient.RoomEvent{
+			RoomID:    "room_1",
+			Seq:       12,
+			Kind:      imclient.EventChatMessage,
+			ActorID:   "u_me",
+			ActorKind: imclient.ActorHuman,
+			Payload:   map[string]any{"text": "今天天气不错"},
+		},
+	})
+	select {
+	case s := <-turnDone:
+		if s != 12 {
+			t.Fatalf("expected seq 12, got %d", s)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timeout waiting for seq 12")
+	}
+
+	// 4. Non-mentioned human message -> handled, returns empty text (silent + ACKed + no stream frame)
+	srv.pushDelivery(imclient.BotDelivery{
+		BotID:       "bot_1",
+		RoomID:      "room_1",
+		IsMentioned: false,
+		Event: imclient.RoomEvent{
+			RoomID:    "room_1",
+			Seq:       13,
+			Kind:      imclient.EventChatMessage,
+			ActorID:   "u_me",
+			ActorKind: imclient.ActorHuman,
+			Payload:   map[string]any{"text": "再聊一句"},
+		},
+	})
+	select {
+	case s := <-turnDone:
+		if s != 13 {
+			t.Fatalf("expected seq 13, got %d", s)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timeout waiting for seq 13")
+	}
+
+	// Verify 0 stream frames and 0 posted messages so far!
+	srv.mu.Lock()
+	streamsBeforeMention := len(srv.streamFrames)
+	msgsAfterSilent := len(srv.postedMessages)
+	srv.mu.Unlock()
+	if streamsBeforeMention != 0 {
+		t.Fatalf("expected 0 stream frames for non-mentioned turns, got %d", streamsBeforeMention)
+	}
+	if msgsAfterSilent != 0 {
+		t.Fatalf("expected 0 posted messages after [NO_REPLY] & empty passive turns, got %d", msgsAfterSilent)
+	}
+
+	// 5. Non-mentioned human message -> returns real reply text (posts bubble, still no stream frames)
+	srv.pushDelivery(imclient.BotDelivery{
+		BotID:       "bot_1",
+		RoomID:      "room_1",
+		IsMentioned: false,
+		Event: imclient.RoomEvent{
+			RoomID:    "room_1",
+			Seq:       14,
+			Kind:      imclient.EventChatMessage,
+			ActorID:   "u_me",
+			ActorKind: imclient.ActorHuman,
+			Payload:   map[string]any{"text": "帮记一下明天开会"},
+		},
+	})
+	select {
+	case s := <-turnDone:
+		if s != 14 {
+			t.Fatalf("expected seq 14, got %d", s)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timeout waiting for seq 14")
+	}
+
+	// 6. Mentioned human message -> returns [NO_REPLY] (skips posting bubble, still ACKs)
+	srv.pushDelivery(imclient.BotDelivery{
+		BotID:       "bot_1",
+		RoomID:      "room_1",
+		IsMentioned: true,
+		Event: imclient.RoomEvent{
+			RoomID:    "room_1",
+			Seq:       15,
+			Kind:      imclient.EventChatMessage,
+			ActorID:   "u_me",
+			ActorKind: imclient.ActorHuman,
+			Payload:   map[string]any{"text": "@bot_1 静默处理"},
+		},
+	})
+	select {
+	case s := <-turnDone:
+		if s != 15 {
+			t.Fatalf("expected seq 15, got %d", s)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timeout waiting for seq 15")
+	}
+
+	if got := callCount.Load(); got != 4 {
+		t.Fatalf("expected exactly 4 adapter calls (seqs 12,13,14,15), got %d", got)
+	}
+
+	mu.Lock()
+	p0 := seenPrompts[0]
+	p3 := seenPrompts[3]
+	env0 := seenMentionEnv[0]
+	env3 := seenMentionEnv[3]
+	mu.Unlock()
+
+	expectedSkillJoined := "# Skill One\nReply with [NO_REPLY] when silent.\n\n---\n\n# Skill Two\nCapture stock notes silently."
+	if !strings.Contains(p0, expectedSkillJoined) {
+		t.Fatalf("expected joined multi-file skill content in prompt, got:\n%s", p0)
+	}
+	if !strings.Contains(p0, `is_mentioned="false"`) || env0 != "false" {
+		t.Fatalf("expected is_mentioned=\"false\" for seq 12, env=%q prompt:\n%s", env0, p0)
+	}
+	if !strings.Contains(p3, `is_mentioned="true"`) || env3 != "true" {
+		t.Fatalf("expected is_mentioned=\"true\" for seq 15, env=%q prompt:\n%s", env3, p3)
+	}
+
+	srv.mu.Lock()
+	msgs := slices.Clone(srv.postedMessages)
+	acks := slices.Clone(srv.ackedSeqs)
+	srv.mu.Unlock()
+
+	if len(msgs) != 1 || msgs[0].Text != "已为你记录这条群聊要点" {
+		t.Fatalf("expected exactly 1 posted message (for seq 14), got %+v", msgs)
+	}
+	for _, wantAck := range []int64{11, 12, 13, 14, 15} {
+		if !slices.Contains(acks, wantAck) {
+			t.Fatalf("expected ACK for seq %d, got acks=%v", wantAck, acks)
+		}
+	}
+
+	cancel()
+	select {
+	case <-runDone:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("daemon Run did not exit cleanly after cancel")
+	}
+}
+
+func TestDaemonInlineA2UIFenceAndMessageActionHandling(t *testing.T) {
+	srv := newFakeDaemonServer(t)
+	tmp := t.TempDir()
+
+	var mu sync.Mutex
+	var seenPrompts []string
+	var seenEventKinds []string
+	var patchStatuses []int
+	var callCount atomic.Int32
+
+	ad := &scriptAdapter{
+		name: "codex",
+		fn: func(ctx context.Context, req adapter.RunRequest) (adapter.RunResult, error) {
+			n := callCount.Add(1)
+			mu.Lock()
+			seenPrompts = append(seenPrompts, req.Prompt)
+			seenEventKinds = append(seenEventKinds, req.ExtraEnv["OPENIM_EVENT_KIND"])
+			mu.Unlock()
+
+			switch n {
+			case 1:
+				// Mention turn emits prose + openim-a2ui fenced block.
+				return adapter.RunResult{
+					FinalText: "请使用下方交互卡片：\n```openim-a2ui\n{\"template\":{\"type\":\"Column\",\"children\":[{\"type\":\"Text\",\"text\":\"计数：{{$.count}}\"},{\"type\":\"Button\",\"label\":\"+1\",\"action\":{\"type\":\"bot_action\",\"name\":\"increment\",\"payload\":{\"delta\":1}}}]},\"data\":{\"count\":0}}\n```",
+				}, nil
+			case 2:
+				// a2ui.message_action turn (IsMentioned=false, HandleAllMessages=false):
+				// Sleep past heartbeat interval to verify ZERO stream frames are emitted,
+				// call taskapi PATCH with spoofed room_id (must lock to room_1), and output [NO_REPLY].
+				time.Sleep(110 * time.Millisecond)
+				taskURL := req.ExtraEnv["OPENIM_TASK_API_URL"]
+				taskTok := req.ExtraEnv["OPENIM_TASK_TOKEN"]
+
+				// First verify 409 Conflict propagates cleanly when expected_version is stale.
+				staleBody, _ := json.Marshal(map[string]any{
+					"room_id":          "room_forbidden_other",
+					"expected_version": 99,
+					"data":             map[string]any{"count": 1},
+				})
+				sreq, _ := http.NewRequestWithContext(ctx, http.MethodPatch, taskURL+"/task/events/101/a2ui-data", bytes.NewReader(staleBody))
+				sreq.Header.Set("Authorization", "Bearer "+taskTok)
+				sreq.Header.Set("Content-Type", "application/json")
+				sresp, err := http.DefaultClient.Do(sreq)
+				if err != nil {
+					return adapter.RunResult{}, err
+				}
+				_ = sresp.Body.Close()
+
+				// Now send valid expected_version=1 (still with spoofed room_id).
+				okBody, _ := json.Marshal(map[string]any{
+					"room_id":          "room_forbidden_other",
+					"expected_version": 1,
+					"data":             map[string]any{"count": 1},
+				})
+				preq, _ := http.NewRequestWithContext(ctx, http.MethodPatch, taskURL+"/task/events/101/a2ui-data", bytes.NewReader(okBody))
+				preq.Header.Set("Authorization", "Bearer "+taskTok)
+				preq.Header.Set("Content-Type", "application/json")
+				presp, err := http.DefaultClient.Do(preq)
+				if err != nil {
+					return adapter.RunResult{}, err
+				}
+				_ = presp.Body.Close()
+
+				mu.Lock()
+				patchStatuses = append(patchStatuses, sresp.StatusCode, presp.StatusCode)
+				mu.Unlock()
+				return adapter.RunResult{FinalText: "[NO_REPLY]"}, nil
+			default:
+				// Second click on same target_seq (even with IsMentioned=true):
+				// sleep past heartbeat interval and return empty stdout -> must stay silent with 0 stream frames!
+				time.Sleep(110 * time.Millisecond)
+				return adapter.RunResult{FinalText: ""}, nil
+			}
+		},
+	}
+
+	turnDone := make(chan int64, 8)
+	d, err := daemon.New(daemon.Config{
+		ServerURL:         srv.ts.URL,
+		BotID:             "bot_1",
+		BotKey:            "oim_bot_test_key",
+		Adapter:           ad,
+		HandleAllMessages: false,
+		WorkDir:           tmp,
+		SessionFile:       filepath.Join(tmp, "sessions.json"),
+		HeartbeatInterval: 40 * time.Millisecond,
+		StreamThrottle:    15 * time.Millisecond,
+		OnTurnDone: func(_ string, seq int64, _ error) {
+			turnDone <- seq
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan error, 1)
+	go func() { runDone <- d.Run(ctx) }()
+
+	select {
+	case <-srv.wsConnected:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("daemon did not connect WS in time")
+	}
+
+	// 1. Mention turn posts chat.message with text + a2ui (server assigns seq 101).
+	srv.pushDelivery(imclient.BotDelivery{
+		BotID:       "bot_1",
+		RoomID:      "room_1",
+		IsMentioned: true,
+		IsOwner:     true,
+		Event: imclient.RoomEvent{
+			RoomID:    "room_1",
+			Seq:       20,
+			Kind:      imclient.EventChatMessage,
+			ActorID:   "u_me",
+			ActorName: "Me",
+			ActorKind: imclient.ActorHuman,
+			Payload:   map[string]any{"text": "@bot_1 给我一个计数器卡片"},
+		},
+	})
+	select {
+	case s := <-turnDone:
+		if s != 20 {
+			t.Fatalf("expected turn 20, got %d", s)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timeout waiting for turn 20")
+	}
+
+	srv.mu.Lock()
+	streamsAfterMention := len(srv.streamFrames)
+	msgsAfterMention := slices.Clone(srv.postedMessages)
+	srv.mu.Unlock()
+	if len(msgsAfterMention) != 1 {
+		t.Fatalf("expected 1 posted message, got %+v", msgsAfterMention)
+	}
+	if msgsAfterMention[0].Text != "请使用下方交互卡片：" {
+		t.Fatalf("unexpected prose text: %q", msgsAfterMention[0].Text)
+	}
+	if msgsAfterMention[0].A2UI == nil {
+		t.Fatalf("expected posted message to carry top-level a2ui")
+	}
+	if tpl, _ := msgsAfterMention[0].A2UI["template"].(map[string]any); tpl["type"] != "Column" {
+		t.Fatalf("unexpected posted a2ui template: %+v", msgsAfterMention[0].A2UI)
+	}
+
+	// 2. Push a2ui.message_action with IsMentioned=false (and HandleAllMessages=false!).
+	targetSeq := int64(101)
+	srv.pushDelivery(imclient.BotDelivery{
+		BotID:       "bot_1",
+		RoomID:      "room_1",
+		IsMentioned: false,
+		IsOwner:     false,
+		Event: imclient.RoomEvent{
+			RoomID:     "room_1",
+			Seq:        21,
+			Kind:       imclient.EventA2UIMessageAction,
+			ActorID:    "u_alice",
+			ActorName:  "Alice",
+			ActorKind:  imclient.ActorHuman,
+			ReplyToSeq: &targetSeq,
+			Payload: map[string]any{
+				"target_seq":   101,
+				"action":       "increment",
+				"a2ui_version": 1,
+				"payload":      map[string]any{"delta": 1},
+			},
+		},
+	})
+	select {
+	case s := <-turnDone:
+		if s != 21 {
+			t.Fatalf("expected turn 21, got %d", s)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timeout waiting for a2ui.message_action turn 21")
+	}
+
+	// 3. Push a second a2ui.message_action on the SAME target_seq=101 using the exact
+	// server state-only wire format (Seq=0, IsMentioned=true, action_payload) to confirm
+	// DecodeWSMessage does not drop Seq=0 deliveries, repeated clicks are not deduplicated,
+	// and live stream frames stay suppressed.
+	srv.pushDelivery(imclient.BotDelivery{
+		BotID:       "bot_1",
+		RoomID:      "room_1",
+		IsMentioned: true,
+		IsOwner:     true,
+		Event: imclient.RoomEvent{
+			RoomID:     "room_1",
+			Seq:        0,
+			Kind:       imclient.EventA2UIMessageAction,
+			ActorID:    "u_me",
+			ActorName:  "Me",
+			ActorKind:  imclient.ActorHuman,
+			ReplyToSeq: &targetSeq,
+			Payload: map[string]any{
+				"target_seq":     101,
+				"action":         "increment",
+				"a2ui_version":   2,
+				"action_payload": map[string]any{"delta": 2},
+			},
+		},
+	})
+	select {
+	case s := <-turnDone:
+		if s != 0 {
+			t.Fatalf("expected state-only action turn seq 0, got %d", s)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timeout waiting for state-only a2ui.message_action turn")
+	}
+
+	if got := callCount.Load(); got != 3 {
+		t.Fatalf("expected 3 adapter calls (mention + 2 a2ui actions), got %d", got)
+	}
+
+	mu.Lock()
+	p1 := seenPrompts[1]
+	p2 := seenPrompts[2]
+	kinds := slices.Clone(seenEventKinds)
+	statuses := slices.Clone(patchStatuses)
+	mu.Unlock()
+
+	if !strings.Contains(p1, `<open_im_a2ui_action target_seq="101" action="increment" actor_id="u_alice" actor="Alice" a2ui_version="1"`) {
+		t.Fatalf("unexpected a2ui action prompt:\n%s", p1)
+	}
+	if !strings.Contains(p1, `{"delta":1}`) {
+		t.Fatalf("a2ui action prompt missing payload JSON:\n%s", p1)
+	}
+	if !strings.Contains(p2, `<open_im_a2ui_action target_seq="101" action="increment" actor_id="u_me" actor="Me" a2ui_version="2"`) || !strings.Contains(p2, `{"delta":2}`) {
+		t.Fatalf("unexpected seq=0 a2ui action prompt:\n%s", p2)
+	}
+	if kinds[1] != string(imclient.EventA2UIMessageAction) || kinds[2] != string(imclient.EventA2UIMessageAction) {
+		t.Fatalf("unexpected OPENIM_EVENT_KIND values: %v", kinds)
+	}
+	if !slices.Equal(statuses, []int{http.StatusConflict, http.StatusOK}) {
+		t.Fatalf("expected taskapi PATCH statuses [409 200], got %v", statuses)
+	}
+
+	srv.mu.Lock()
+	streamsFinal := len(srv.streamFrames)
+	msgsFinal := slices.Clone(srv.postedMessages)
+	patches := slices.Clone(srv.a2uiPatches)
+	acks := slices.Clone(srv.ackedSeqs)
+	srv.mu.Unlock()
+
+	if streamsFinal != streamsAfterMention {
+		t.Fatalf("expected 0 stream placeholder frames during a2ui.message_action turns (before=%d after=%d)", streamsAfterMention, streamsFinal)
+	}
+	if len(msgsFinal) != 1 {
+		t.Fatalf("expected no extra chat bubble posted during silent a2ui.message_action turns, got %d messages", len(msgsFinal))
+	}
+	if len(patches) != 1 || patches[0].RoomID != "room_1" || patches[0].Seq != 101 {
+		t.Fatalf("expected 1 room-locked a2ui patch for room_1 seq 101, got %+v", patches)
+	}
+	if patches[0].ExpectedVersion == nil || *patches[0].ExpectedVersion != 1 {
+		t.Fatalf("expected expected_version=1 in patch, got %+v", patches[0].ExpectedVersion)
+	}
+	for _, wantAck := range []int64{20, 21} {
+		if !slices.Contains(acks, wantAck) {
+			t.Fatalf("expected ACK for seq %d, got acks=%v", wantAck, acks)
+		}
 	}
 
 	cancel()

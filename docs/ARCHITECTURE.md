@@ -25,7 +25,7 @@
 ## 2. Lean Core IM & AI-Native Runtime (7 Foundational Pillars)
 
 1. **Zero-Trust Bearer Auth & Production Fail-Closed Defaults**:
-   Every HTTP and WebSocket request authenticates via Bearer credentials (Human Session JWT, Bot Key, or Delegation Key). The server derives trusted `actor_id`, `actor_kind`, and `scopes` exclusively from the credential; client-supplied `actor_id` fields are ignored/rejected. In production mode (`OPENIM_ENV!=development`), `agentic-im-server` **fails closed at startup** if `OPENIM_AUTH_SECRET` is unset, disables `/v1/auth/dev-token`, skips demo room seeding unless `OPENIM_SEED_DEMO=true`, and supports configurable CORS allowlists via `OPENIM_CORS_ORIGINS` (default `*`).
+   Every HTTP and WebSocket request authenticates via Bearer credentials (Human Session JWT, Bot Key, or Delegation Key). The server derives trusted `actor_id`, `actor_kind`, and `scopes` exclusively from the credential; client-supplied `actor_id` fields are ignored/rejected. In production mode (`OPENIM_ENV!=development`), `agentic-im-server` **fails closed at startup** if `OPENIM_AUTH_SECRET` is unset, disables `/v1/auth/dev-token`, and supports configurable CORS allowlists via `OPENIM_CORS_ORIGINS` (default `*`).
 2. **End-to-End Idempotency (`client_msg_id`)**:
    Write requests (messages, card answers, app entity writes) carry a client-generated ULID/UUIDv7 `client_msg_id`, deduplicated per `(room_id, actor_id, client_msg_id) -> seq` via `StateCache` + `EventStore` index so network retries return the original `seq` without duplicate messages or double Bot executions.
 3. **256-Striped Per-Room Locking + Sequential Pebble Storage**:
@@ -87,9 +87,10 @@ agentic-im/
 ├── client/                # Flutter multi-platform client (iOS, Android, Windows, macOS, Linux, Web)
 ├── bridges/
 │   ├── agentic-bridge/    # Unified zero-dep Go daemon + stdio MCP + setup (Codex & OpenClaw)
-│   ├── skills/            # Canonical agent skills: agentic-im-bot-reply & agentic-im-copilot
 │   ├── starter-bot/       # Unprivileged zero-dep reference Bot over public BotKey protocol
 │   └── autoloop-plugin/   # Zero-dep channel plugin for KKKKhazix/agent-autoloop
+├── skills/
+│   └── agentic-im/        # Unified AgentSkills standard skill & 0-token refresh scripts
 ├── apps-registry/         # Official declarative Room App templates (team-tasks, secondhand-board, camp-split, group-vote)
 └── prototypes/            # Locked interactive Modern Pure Light HTML prototype (SSOT)
 ```
@@ -125,8 +126,13 @@ agentic-im/
 | `POST /v1/rooms/{roomId}/apps/{appId}/web-context` | Client Member | Mint short-lived HMAC minimal room context for `external_web` container | Implemented |
 | `PATCH/DELETE /v1/rooms/{roomId}/apps/{appId}` | Room Admin | Configure `authorized_writer_bots` or unmount Room App | Implemented |
 | `GET/PUT /v1/me/delegation` · `POST /v1/me/delegation/rotate-key` | Human Owner | Manage personal scoped delegation switches, room allowlist, and Delegation Key | Implemented |
+| `DELETE /v1/rooms/{roomId}/apps/{appId}/entities/{entityId}` | Authorized Bot / Creator / Admin | Delete a declarative Room App entity (`rbac.delete`, `seq=0` state-only broadcast) | Implemented |
+| `POST /v1/rooms/{roomId}/events/{seq}/action` · `PATCH /v1/rooms/{roomId}/events/{seq}/a2ui-data` | Member / Author Bot | Dispatch inline A2UI button action (`expires_at_ms` enforced) and patch inline A2UI `data`/`template` in place (CAS, `seq=0` state-only) | Implemented |
+| `POST /v1/rooms/{roomId}/pins` · `DELETE /v1/rooms/{roomId}/pins/{seq}` | Admin / Author Bot | Pin/unpin room messages (max 3, optional `expires_at_ms` lazy TTL, `seq=0` state-only) | Implemented |
 
-> Note: `bridges/autoloop-plugin` is a reference adapter over the same open Bot protocol using the canonical `/v1/bots/{botId}/cards` and `/v1/bots/{botId}/tasks` endpoints (the legacy `/v1/bridge/autoloop/*` aliases have been removed). In `OPENIM_ENV=development`, `POST /v1/auth/dev-token` issues local Bearer session tokens for testing without hardcoded credentials and demo rooms are auto-seeded on an empty store. In production mode (`OPENIM_ENV!=development`), startup fails closed if `OPENIM_AUTH_SECRET` is unset, demo room seeding is skipped unless `OPENIM_SEED_DEMO=true`, and CORS origin allowlists are configured via `OPENIM_CORS_ORIGINS`. See [DEV_AND_TEST_PLAN.md](DEV_AND_TEST_PLAN.md) for the milestone-by-milestone engineering & test verification matrix.
+> **Lazy TTL (`expires_at_ms`)**: Pins, declarative Room App entities (`AppEntity`), and inline A2UI cards support an optional `expires_at_ms` epoch-millisecond timestamp enforced lazily on read/sync/action without background sweepers.
+
+> Note: `bridges/autoloop-plugin` is a reference adapter over the same open Bot protocol using the canonical `/v1/bots/{botId}/cards` and `/v1/bots/{botId}/tasks` endpoints (the legacy `/v1/bridge/autoloop/*` aliases have been removed). In `OPENIM_ENV=development`, `POST /v1/auth/dev-token` issues local Bearer session tokens for testing without hardcoded credentials (the server always starts with a clean empty store; demo rooms/apps can be set up via `examples/demo-showcase/` + `skills/agentic-im/`). In production mode (`OPENIM_ENV!=development`), startup fails closed if `OPENIM_AUTH_SECRET` is unset, `/v1/auth/dev-token` is disabled, and CORS origin allowlists are configured via `OPENIM_CORS_ORIGINS`. See [DEV_AND_TEST_PLAN.md](DEV_AND_TEST_PLAN.md) for the milestone-by-milestone engineering & test verification matrix.
 
 ## 6. Playable Web & URL Card (`playable_html` / `playable_url`) External Bot Protocol
 
@@ -167,8 +173,9 @@ No artifact upload is needed when a webpage or Vite/Three.js app is served at a 
 
 - **Cross-Origin Isolation**: Only `https://` and `http://` URLs (without `oim_ses_` session tokens) are accepted. Cross-origin URLs mount with `sandbox="allow-scripts allow-same-origin allow-forms allow-pointer-lock"` so multi-file ES modules, relative assets, and the webpage's own origin storage work normally while Browser Same-Origin Policy isolates `AgenticIM`; same-origin URLs drop `allow-same-origin`.
 - **Business-Agnostic Platform Boundary**: `AgenticIM` strictly provides the generic HTML/URL message carrier and injects no `window.AgenticIM` SDK, game score, or business callback API into sandboxed pages. When an HTML page (such as a game with leaderboards or a multi-user web tool) wants to report state or publish results back into the group chat, it communicates directly over normal `https:`/`http:`/`ws:`/`wss:` requests with the Bot owner's own endpoint/service, and the Bot posts regular room messages via `POST /v1/rooms/{roomId}/events`.
+- **Generic Draft Sharing (`openim:draft`)**: Sandboxed `playable_html` / `playable_url` pages may optionally emit a generic `{ type: "openim:draft", text: "..." }` `window.postMessage` to pre-fill the host chat composer with user-editable text (never auto-sent without explicit human confirmation).
 
 ### Mode C — Unified Desktop Bridge (`agentic-bridge`) + Skills (`agentic-im-bot-reply` & `agentic-im-copilot`)
 External desktop coding agents (such as **Codex CLI** and **OpenClaw**) connect through the single zero-dependency Go binary `bridges/agentic-bridge` without ever receiving `OPENIM_BOT_KEY`:
-- **`agentic-bridge daemon`** drives `codex exec` / `exec resume` and `openclaw agent --json` with per-room FIFO serialization, live WS streaming heartbeats, attachment downloads, deferred sequential ACK, `is_owner` + `reply_ancestors` context injection, and a loopback room-scoped callback (`$OPENIM_TASK_API_URL`) governed by [bridges/skills/agentic-im-bot-reply/SKILL.md](../bridges/skills/agentic-im-bot-reply/SKILL.md) (converting stdout directives or `$OPENIM_OUTPUT_DIR/{playable.json,index.html}` into `playable_html` / `playable_url` cards).
-- **`agentic-bridge mcp`** exposes 6 lean stdio JSON-RPC 2.0 tools (`im_list_rooms`, `im_read_messages`, `im_send_message`, `im_upload_artifact`, `im_ask_approval`, `im_room_app`) for active Codex/OpenClaw/IDE sessions using Bot Keys or scoped Delegation Keys, governed by [bridges/skills/agentic-im-copilot/SKILL.md](../bridges/skills/agentic-im-copilot/SKILL.md).
+- **`agentic-bridge daemon`** drives `codex exec` / `exec resume` and `openclaw agent --json` with per-room FIFO serialization, live WS streaming heartbeats, attachment downloads, deferred sequential ACK, `is_owner` + `reply_ancestors` context injection, and a loopback room-scoped callback (`$OPENIM_TASK_API_URL`) governed by [skills/agentic-im/SKILL.md](../skills/agentic-im/SKILL.md) (converting stdout directives or `$OPENIM_OUTPUT_DIR/{playable.json,index.html}` into `playable_html` / `playable_url` cards).
+- **`agentic-bridge mcp`** exposes 6 lean stdio JSON-RPC 2.0 tools (`im_list_rooms`, `im_read_messages`, `im_send_message`, `im_upload_artifact`, `im_ask_approval`, `im_room_app`) for active Codex/OpenClaw/IDE sessions using Bot Keys or scoped Delegation Keys, governed by [skills/agentic-im/SKILL.md](../skills/agentic-im/SKILL.md).

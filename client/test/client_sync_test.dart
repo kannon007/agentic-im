@@ -14,6 +14,8 @@ import 'package:open_im_client/ui/apps/external_web_embed.dart';
 import 'package:open_im_client/ui/apps/room_apps_drawer.dart';
 import 'package:open_im_client/ui/chat/zero_exfil_markdown_text.dart';
 
+import 'test_fixtures.dart';
+
 void main() {
   group('OpenImApiClient sync & idempotency', () {
     test('postMessage sends Bearer auth and unique client_msg_id', () async {
@@ -166,10 +168,9 @@ void main() {
         bearerToken: 'tok_me',
         httpClient: mockHttp,
       );
-      final store = AppStore(
+      final store = createSeededTestStore(
         apiClient: client,
         liveSyncEnabled: true,
-        seedInitialData: true,
       );
 
       await store.syncFromServer();
@@ -197,7 +198,7 @@ void main() {
 
   group('AppStore state invariants', () {
     test('silent events never advance last_visible_seq or unread', () {
-      final store = AppStore();
+      final store = createSeededTestStore();
       store.selectRoom('dm_alice');
       final beforeRoom = store.rooms['room_team_dev']!;
       final beforeVisible = beforeRoom.lastVisibleSeq;
@@ -235,9 +236,193 @@ void main() {
       );
     });
 
+    test(
+        'state_only seq=0 app.state_patched patches entity in-memory without touching seq, unread, or HTTP sync',
+        () async {
+      final httpPaths = <String>[];
+      final mockHttp = MockClient((request) async {
+        httpPaths.add(request.url.path);
+        return http.Response('{}', 200);
+      });
+      final apiClient = OpenImApiClient(
+        bearerToken: 'tok_me',
+        httpClient: mockHttp,
+      );
+      final store = createSeededTestStore(
+        apiClient: apiClient,
+        liveSyncEnabled: true,
+        initialActiveRoomId: 'dm_alice',
+      );
+
+      final seedRoom = store.rooms['room_team_dev']!;
+      store.rooms['room_team_dev'] = seedRoom.copyWith(
+        lastSeq: 12,
+        oldestSeq: 1,
+        lastVisibleSeq: 10,
+        readVisibleSeq: 8,
+      );
+
+      final before = store.rooms['room_team_dev']!;
+      expect(before.lastSeq, 12);
+      expect(before.oldestSeq, 1);
+      expect(before.unread, 2);
+
+      var notifyCount = 0;
+      store.addListener(() => notifyCount += 1);
+
+      // 1) Update existing entity tt-1 in-place
+      store.handleWsFrame({
+        'workspace_id': 'ws_default',
+        'room_id': 'room_team_dev',
+        'seq': 0,
+        'event_id': 'ev_state_only_1',
+        'kind': 'app.state_patched',
+        'actor_id': 'mac-assistant',
+        'actor_name': '我的 Mac 助手',
+        'actor_kind': 'bot',
+        'hop_count': 1,
+        'created_at_ms': 1700000008000,
+        'payload': {
+          'app_id': 'team-tasks',
+          'state_only': true,
+          'entity': {
+            'entity_id': 'tt-1',
+            'app_id': 'team-tasks',
+            'title': '排查 iOS 弱网重连后登录态偶发超时问题（已修复）',
+            'status': '已完成',
+            'creator_id': 'u_alice',
+            'creator_name': 'Alice',
+            'version': 2,
+            'fields': {'title': '排查 iOS 弱网重连后登录态偶发超时问题（已修复）'},
+          },
+        },
+      });
+
+      await Future<void>.delayed(Duration.zero);
+
+      final afterUpdate = store.rooms['room_team_dev']!;
+      final updatedList = afterUpdate.entities['team-tasks']!;
+      expect(updatedList, hasLength(1));
+      expect(updatedList.first.entityId, 'tt-1');
+      expect(updatedList.first.status, '已完成');
+      expect(updatedList.first.version, 2);
+      expect(updatedList.first.title, '排查 iOS 弱网重连后登录态偶发超时问题（已修复）');
+      expect(afterUpdate.lastSeq, 12);
+      expect(afterUpdate.oldestSeq, 1);
+      expect(afterUpdate.unread, 2);
+      expect(notifyCount, 1);
+      expect(httpPaths, isEmpty);
+
+      // 2) Prepend brand-new entity tt-2 in-place
+      store.handleWsFrame({
+        'workspace_id': 'ws_default',
+        'room_id': 'room_team_dev',
+        'seq': 0,
+        'event_id': 'ev_state_only_2',
+        'kind': 'app.state_patched',
+        'actor_id': 'mac-assistant',
+        'actor_name': '我的 Mac 助手',
+        'actor_kind': 'bot',
+        'hop_count': 1,
+        'created_at_ms': 1700000009000,
+        'payload': {
+          'app_id': 'team-tasks',
+          'state_only': true,
+          'entity': {
+            'entity_id': 'tt-2',
+            'app_id': 'team-tasks',
+            'title': '补充 WS 状态补丁单测',
+            'status': '进行中',
+            'creator_id': 'u_me',
+            'version': 1,
+          },
+        },
+      });
+
+      await Future<void>.delayed(Duration.zero);
+
+      final afterInsert = store.rooms['room_team_dev']!;
+      final insertedList = afterInsert.entities['team-tasks']!;
+      expect(insertedList, hasLength(2));
+      expect(insertedList.first.entityId, 'tt-2');
+      expect(insertedList.first.status, '进行中');
+      expect(afterInsert.lastSeq, 12);
+      expect(afterInsert.oldestSeq, 1);
+      expect(afterInsert.unread, 2);
+      expect(notifyCount, 2);
+      expect(httpPaths, isEmpty);
+    });
+
+    test(
+        'state_only seq=0 deleted=true app.state_patched removes entity immediately without touching seq, unread, or HTTP sync',
+        () async {
+      final httpPaths = <String>[];
+      final mockHttp = MockClient((request) async {
+        httpPaths.add(request.url.path);
+        return http.Response('{}', 200);
+      });
+      final apiClient = OpenImApiClient(
+        bearerToken: 'tok_me',
+        httpClient: mockHttp,
+      );
+      final store = createSeededTestStore(
+        apiClient: apiClient,
+        liveSyncEnabled: true,
+        initialActiveRoomId: 'dm_alice',
+      );
+
+      final seedRoom = store.rooms['room_team_dev']!;
+      store.rooms['room_team_dev'] = seedRoom.copyWith(
+        lastSeq: 12,
+        oldestSeq: 1,
+        lastVisibleSeq: 10,
+        readVisibleSeq: 8,
+      );
+
+      final before = store.rooms['room_team_dev']!;
+      expect(before.entities['team-tasks']!.any((e) => e.entityId == 'tt-1'), isTrue);
+      expect(before.lastSeq, 12);
+      expect(before.oldestSeq, 1);
+      expect(before.unread, 2);
+
+      var notifyCount = 0;
+      store.addListener(() => notifyCount += 1);
+
+      store.handleWsFrame({
+        'workspace_id': 'ws_default',
+        'room_id': 'room_team_dev',
+        'seq': 0,
+        'event_id': 'ev_state_only_del_1',
+        'kind': 'app.state_patched',
+        'actor_id': 'mac-assistant',
+        'actor_name': '我的 Mac 助手',
+        'actor_kind': 'bot',
+        'hop_count': 1,
+        'created_at_ms': 1700000010000,
+        'payload': {
+          'app_id': 'team-tasks',
+          'entity_id': 'tt-1',
+          'state_only': true,
+          'deleted': true,
+        },
+      });
+
+      await Future<void>.delayed(Duration.zero);
+
+      final afterDelete = store.rooms['room_team_dev']!;
+      final remaining = afterDelete.entities['team-tasks']!;
+      expect(remaining.any((e) => e.entityId == 'tt-1'), isFalse);
+      expect(remaining, isEmpty);
+      expect(afterDelete.lastSeq, 12);
+      expect(afterDelete.oldestSeq, 1);
+      expect(afterDelete.unread, 2);
+      expect(notifyCount, 1);
+      expect(httpPaths, isEmpty);
+    });
+
     test('ephemeral stream auto-expires after inactivity timeout & closes on closes_stream_id',
         () async {
-      final store = AppStore(
+      final store = createSeededTestStore(
         streamInactivityTimeout: const Duration(milliseconds: 60),
       );
       store.handleWsFrame({
@@ -446,7 +631,7 @@ void main() {
       final store = AppStore(
         apiClient: api,
         liveSyncEnabled: true,
-        seedInitialData: false,
+        currentUserId: 'u_me',
       );
       await store.connectDevLive(userId: 'u_me');
       expect(store.rooms['r1']?.readVisibleSeq, 2);
@@ -543,7 +728,7 @@ void main() {
       final store = AppStore(
         apiClient: api,
         liveSyncEnabled: true,
-        seedInitialData: false,
+        currentUserId: 'u_me',
       );
       addTearDown(store.dispose);
 
@@ -675,7 +860,7 @@ void main() {
       final store = AppStore(
         apiClient: api,
         liveSyncEnabled: true,
-        seedInitialData: false,
+        currentUserId: 'u_me',
       );
       addTearDown(store.dispose);
 
@@ -760,7 +945,7 @@ void main() {
       final store = AppStore(
         apiClient: OpenImApiClient(httpClient: mockClient),
         liveSyncEnabled: true,
-        seedInitialData: false,
+        currentUserId: 'u_me',
       );
       addTearDown(store.dispose);
 
@@ -864,7 +1049,7 @@ void main() {
           httpClient: mockClient,
         ),
         liveSyncEnabled: true,
-        seedInitialData: false,
+        currentUserId: 'u_me',
       );
       addTearDown(store.dispose);
 
@@ -1177,7 +1362,7 @@ void main() {
         ),
         sessionStorage: storage,
         liveSyncEnabled: true,
-        seedInitialData: false,
+        currentUserId: 'u_me',
       );
       addTearDown(store.dispose);
 
@@ -1260,7 +1445,7 @@ void main() {
           httpClient: mockHttp,
         ),
         liveSyncEnabled: true,
-        seedInitialData: false,
+        currentUserId: 'u_me',
       );
       addTearDown(store.dispose);
 
@@ -1472,7 +1657,7 @@ void main() {
           httpClient: mockHttp,
         ),
         liveSyncEnabled: true,
-        seedInitialData: false,
+        currentUserId: 'u_me',
       );
       addTearDown(store.dispose);
 
@@ -1640,7 +1825,7 @@ void main() {
       final store = AppStore(
         apiClient: OpenImApiClient(httpClient: mockHttp),
         liveSyncEnabled: true,
-        seedInitialData: false,
+        currentUserId: 'u_me',
       );
       addTearDown(store.dispose);
 
@@ -1736,7 +1921,7 @@ void main() {
       final store = AppStore(
         apiClient: OpenImApiClient(httpClient: mockHttp),
         liveSyncEnabled: true,
-        seedInitialData: false,
+        currentUserId: 'u_me',
       );
       addTearDown(store.dispose);
 
@@ -1784,7 +1969,7 @@ void main() {
 
     test('multiSelect, forwardMessagesToRoom (single & merge) and composerDraftsByRoom',
         () async {
-      final store = AppStore();
+      final store = createSeededTestStore();
       addTearDown(store.dispose);
 
       // Offline local search
@@ -1900,7 +2085,7 @@ void main() {
       final store = AppStore(
         apiClient: OpenImApiClient(httpClient: mockHttp),
         liveSyncEnabled: true,
-        seedInitialData: false,
+        currentUserId: 'u_me',
       );
       addTearDown(store.dispose);
 
@@ -2023,7 +2208,7 @@ void main() {
           httpClient: mockHttp,
         ),
         liveSyncEnabled: true,
-        seedInitialData: false,
+        currentUserId: 'u_me',
       );
       addTearDown(store.dispose);
 
@@ -2067,7 +2252,7 @@ void main() {
 
     test('TE.2 Group governance actions & dissolved read-only enforcement',
         () async {
-      final store = AppStore();
+      final store = createSeededTestStore();
       addTearDown(store.dispose);
       store.selectRoom('room_team_dev');
 
@@ -2135,10 +2320,9 @@ void main() {
         return http.Response('{}', 200);
       });
 
-      final store = AppStore(
+      final store = createSeededTestStore(
         apiClient: OpenImApiClient(httpClient: mockHttp),
         liveSyncEnabled: true,
-        seedInitialData: true,
       );
       addTearDown(store.dispose);
 
@@ -2310,7 +2494,7 @@ void main() {
           httpClient: mockHttp,
         ),
         liveSyncEnabled: true,
-        seedInitialData: false,
+        currentUserId: 'u_me',
       )..actorId = 'u_bob';
       store.rooms['r_gov_live'] = const RoomState(
         roomId: 'r_gov_live',
@@ -2361,7 +2545,7 @@ void main() {
 
       final store = AppStore(
         apiClient: OpenImApiClient(baseUrl: 'https://im.example.com'),
-        seedInitialData: false,
+        currentUserId: 'u_me',
       );
       expect(
         store.buildRoomInviteLink('H5I2W7C6AI'),
@@ -2461,7 +2645,7 @@ void main() {
         ),
         sessionStorage: storage,
         liveSyncEnabled: true,
-        seedInitialData: false,
+        currentUserId: 'u_me',
       );
       store.setPendingRoomInviteCode('https://im.example.com/?join=H5I2W7C6AI');
 
@@ -2485,7 +2669,7 @@ void main() {
     });
 
     test('copyWithToast only shows success toast when clipboard reports true', () async {
-      final store = AppStore(seedInitialData: false);
+      final store = AppStore();
       addTearDown(() {
         debugClipboardCopyOverride = null;
         store.dispose();

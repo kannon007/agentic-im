@@ -38,7 +38,7 @@ AgenticIM is designed around strict zero-trust boundaries enforced at the Go ker
 - **Password & Credential Hardening**:
   - Human account passwords are hashed with pure-Go **PBKDF2-SHA256** (`120,000` iterations + random 16-byte salt).
   - Bot Keys and Delegation Keys are stored solely as **SHA-256 hashes** (plaintext keys are displayed once at creation/rotation).
-  - Session tokens are HMAC-SHA256 signed; in production (`OPENIM_ENV!=development`), `agentic-im-server` fails closed at startup if `OPENIM_AUTH_SECRET` is unset, disables `/v1/auth/dev-token`, and skips demo seeding unless `OPENIM_SEED_DEMO=true`.
+  - Session tokens are HMAC-SHA256 signed; in production (`OPENIM_ENV!=development`), `agentic-im-server` fails closed at startup if `OPENIM_AUTH_SECRET` is unset and disables `/v1/auth/dev-token`.
   - Bearer authentication derives `actor_id`, `actor_kind`, and `scopes` exclusively from verified credentials; client-supplied actor claims are ignored.
 - **`Human-Only` Unproxyable Kernel Boundary**:
   - Hard-coded in the Go kernel and HTTP middleware: delegated user tokens (`read:messages`, `draft:reply`, `reply:allowlist`) are strictly blocked (`403`) from approving `Owner-Gate` cards, rotating keys, changing passwords, managing Bot accounts/scopes, or removing/dissolving group rooms.

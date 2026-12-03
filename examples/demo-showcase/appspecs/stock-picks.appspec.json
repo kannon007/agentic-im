@@ -1,0 +1,117 @@
+{
+  "runtime": "declarative",
+  "app_id": "stock-picks",
+  "name": "今日点股红黑榜",
+  "icon": "chart",
+  "description": "群主授权的外部 Bot 从股票交流群中提取提及标的、提及价与涨跌幅，透明归档今日红榜与绿榜。",
+  "version": 3,
+  "origin": "imported",
+  "maintainer_bots": ["mac-assistant"],
+  "entity_name": "StockPick",
+  "fields": [
+    { "key": "title", "label": "标的与代码", "type": "string", "required": true },
+    { "key": "pickers_summary", "label": "提及人摘要", "type": "string" },
+    { "key": "pickers", "label": "提及人列表", "type": "array" },
+    { "key": "picker", "label": "提及人", "type": "string" },
+    { "key": "pick_price", "label": "提及价", "type": "string" },
+    { "key": "change_pct", "label": "今日涨跌", "type": "string" },
+    { "key": "since_pick", "label": "提及后涨跌", "type": "string" },
+    { "key": "status", "label": "状态", "type": "enum", "required": true, "options": ["交易中", "红榜", "绿榜"] }
+  ],
+  "fsm": {
+    "initial": "交易中",
+    "states": ["交易中", "红榜", "绿榜"],
+    "transitions": [
+      { "from": "交易中", "to": "红榜", "allowed_actors": ["room_admin", "authorized_bot"] },
+      { "from": "交易中", "to": "绿榜", "allowed_actors": ["room_admin", "authorized_bot"] },
+      { "from": "红榜", "to": "绿榜", "allowed_actors": ["room_admin", "authorized_bot"] },
+      { "from": "绿榜", "to": "红榜", "allowed_actors": ["room_admin", "authorized_bot"] }
+    ]
+  },
+  "rbac": {
+    "create": ["any_member", "authorized_bot"],
+    "delete": ["creator", "room_admin", "authorized_bot"]
+  },
+  "authorized_writer_bots": ["mac-assistant"],
+  "bot_hint": "从群聊中提取明确点名的股票标的与代码、提及人及提及价；维护 pickers 数组与 pickers_summary 摘要；定时复盘刷新今日涨跌与提及后涨跌，按盈亏流转至红榜或绿榜。",
+  "surface": {
+    "layout": "list",
+    "group_by_field": "status",
+    "sort_by": { "field": "change_pct", "order": "desc", "type": "number" },
+    "primary_title_field": "title",
+    "badge_fields": ["pickers_summary", "change_pct"],
+    "a2ui_card_catalog": ["quick_edit_sheet"],
+    "item_template": {
+      "type": "Column",
+      "gap": 6,
+      "children": [
+        {
+          "type": "Text",
+          "value": "{{$.title}}",
+          "size": "md",
+          "weight": "bold"
+        },
+        {
+          "type": "Wrap",
+          "gap": 6,
+          "children": [
+            {
+              "type": "Expandable",
+              "when": "$.pickers",
+              "summary": {
+                "type": "Badge",
+                "value": "提及人: {{$.pickers_summary}}"
+              },
+              "content": {
+                "type": "Repeat",
+                "each": "$.pickers",
+                "item": {
+                  "type": "Row",
+                  "gap": 8,
+                  "children": [
+                    {
+                      "type": "Text",
+                      "value": "{{item.name}}",
+                      "weight": "semibold"
+                    },
+                    {
+                      "type": "Text",
+                      "value": "{{item.note}}",
+                      "tone": "muted",
+                      "size": "xs"
+                    },
+                    {
+                      "type": "Badge",
+                      "value": "{{item.metric}}",
+                      "style": {
+                        "tone_by_sign": "red_up",
+                        "sign_source": "{{item.metric}}",
+                        "variant": "soft",
+                        "weight": "semibold"
+                      }
+                    },
+                    {
+                      "type": "JumpLink",
+                      "label": "原对话",
+                      "seq": "{{item.source_seq}}"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "type": "Badge",
+              "value": "今日涨跌: {{$.change_pct}}",
+              "style": {
+                "tone_by_sign": "red_up",
+                "sign_source": "{{$.change_pct}}",
+                "variant": "soft",
+                "weight": "semibold"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

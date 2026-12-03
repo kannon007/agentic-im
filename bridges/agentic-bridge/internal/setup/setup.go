@@ -32,7 +32,7 @@ func Render(opts Options) (string, error) {
 	}
 	skillFile := strings.TrimSpace(opts.SkillFile)
 	if skillFile == "" {
-		skillFile = "./bridges/skills/agentic-im-bot-reply/SKILL.md"
+		skillFile = "./skills/agentic-im/SKILL.md"
 	}
 	bin := strings.TrimSpace(opts.Binary)
 	if bin == "" {
@@ -65,9 +65,10 @@ OPENIM_BOT_KEY = "<YOUR_BOT_KEY>"
 # On Windows / non-standard installs using node codex.js:
 #   OPENIM_AGENT_CMD=node OPENIM_AGENT_ARGS_JSON='["<PATH_TO_CODEX_JS>"]' %s daemon --agent codex ...
 
-## 3. Canonical Skills
-- Passive Bot replies: ./bridges/skills/agentic-im-bot-reply/SKILL.md
-- Active MCP copilot:  ./bridges/skills/agentic-im-copilot/SKILL.md
+## 3. Canonical Skills (agentskills.io standard)
+- Unified AgenticIM skill: ./skills/agentic-im/SKILL.md (with references/ & scripts/)
+- Custom overlays:         pass comma-separated paths to --skill-file if needed
+- Auto-discovery:      link or copy ./skills/* into ~/.codex/skills/ (or ~/.openclaw/skills/) per the agentskills.io standard.
 `, bin, serverURL, botID, bin, serverURL, botID, bin, serverURL, botID, workDir, skillFile, bin), nil
 
 	case "openclaw":
@@ -102,9 +103,10 @@ Merge into ~/.openclaw/openclaw.json (or run the CLI command below):
 #   --openclaw-local           (execute locally via --local)
 # Set OPENIM_BOT_KEY=<YOUR_BOT_KEY> in your shell before running daemon.
 
-## 3. Canonical Skills
-- Passive Bot replies: ./bridges/skills/agentic-im-bot-reply/SKILL.md
-- Active MCP copilot:  ./bridges/skills/agentic-im-copilot/SKILL.md
+## 3. Canonical Skills (agentskills.io standard)
+- Unified AgenticIM skill: ./skills/agentic-im/SKILL.md (with references/ & scripts/)
+- Custom overlays:         pass comma-separated paths to --skill-file if needed
+- Auto-discovery:      link or copy ./skills/* into ~/.openclaw/skills/ (or ~/.codex/skills/) per the agentskills.io standard.
 `, bin, serverURL, botID, bin, serverURL, botID, bin, serverURL, botID, workDir, skillFile), nil
 
 	default:

@@ -1,0 +1,38 @@
+{
+  "runtime": "declarative",
+  "app_id": "dev-flags",
+  "name": "研发立 Flag 墙",
+  "icon": "pin",
+  "description": "记录研发协作群里大家立下的上线、修 Bug 或交付 Flag 与赌注承诺，支持后续透明核验兑现。",
+  "version": 1,
+  "origin": "imported",
+  "maintainer_bots": ["mac-assistant"],
+  "entity_name": "Flag",
+  "fields": [
+    { "key": "title", "label": "Flag 内容", "type": "string", "required": true },
+    { "key": "owner", "label": "立 Flag 人", "type": "string" },
+    { "key": "stake", "label": "赌注/承诺", "type": "string" },
+    { "key": "status", "label": "状态", "type": "enum", "required": true, "options": ["进行中", "已兑现", "Flag 倒了"] }
+  ],
+  "fsm": {
+    "initial": "进行中",
+    "states": ["进行中", "已兑现", "Flag 倒了"],
+    "transitions": [
+      { "from": "进行中", "to": "已兑现", "allowed_actors": ["creator", "room_admin", "authorized_bot"] },
+      { "from": "进行中", "to": "Flag 倒了", "allowed_actors": ["creator", "room_admin", "authorized_bot"] }
+    ]
+  },
+  "rbac": {
+    "create": ["any_member", "authorized_bot"],
+    "delete": ["creator", "room_admin"]
+  },
+  "authorized_writer_bots": ["mac-assistant"],
+  "bot_hint": "提取群聊中研发成员明确立下的目标 Flag、责任人与赌注（如请奶茶/发红包），并在确认达成或超时未达成时流转状态。",
+  "surface": {
+    "layout": "list",
+    "group_by_field": "status",
+    "primary_title_field": "title",
+    "badge_fields": ["owner", "stake"],
+    "a2ui_card_catalog": ["decision_card"]
+  }
+}

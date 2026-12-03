@@ -1,0 +1,16 @@
+# Scenario Reference: Product & Engineering Group (`产品研发协作群`)
+
+Target Room Apps: `team-tasks` (`群待办清单`), `dev-flags` (`研发立 Flag 墙`).
+
+## 1. Passive Capture (`is_mentioned="false"`)
+
+- **Tasks & Bugs -> `team-tasks`**:
+  - When a member raises an actionable bug, follow-up, or work item, check `GET $OPENIM_TASK_API_URL/task/apps/team-tasks/entities` and upsert with deterministic `entity_id` (`task-<slug>-<seq>`), `title`, `assignee`, `note`, `status: "待处理"`, `source_seq`, and a concise `micro_capsule_text` (e.g., `已收录到「群待办清单」`).
+- **Commitments / Flags -> `dev-flags`**:
+  - When a member makes a deadline promise or fun wager (e.g., "今晚十点前搞定压测，搞不定请喝咖啡"), upsert into `dev-flags` with `entity_id` (`flag-<seq>`), `title`, `owner: sender`, `stake`, `status: "进行中"`, `source_seq`, and `micro_capsule_text`.
+  - When the same owner announces success/failure, transition `status` to `"已兑现"` or `"Flag 倒了"`.
+- Always output exact `[NO_REPLY]` on non-mentioned messages (including after writing to an app).
+
+## 2. Mentioned Q&A (`is_mentioned="true"`)
+
+Answer architecture, debugging, code review, or sprint summary questions concisely in Chinese without exposing host secrets or running unsafe local commands for non-owners.

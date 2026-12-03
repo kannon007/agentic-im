@@ -9,10 +9,9 @@ import 'state/app_store.dart';
 import 'theme/app_theme.dart';
 import 'ui/shell/open_im_shell.dart';
 
-const bool _kEnvLive = bool.fromEnvironment('OPENIM_LIVE', defaultValue: false);
 const String _kEnvServerUrl = String.fromEnvironment(
   'OPENIM_SERVER_URL',
-  defaultValue: OpenImApiClient.defaultDevBaseUrl,
+  defaultValue: '',
 );
 const String _kEnvDevUser = String.fromEnvironment(
   'OPENIM_DEV_USER',
@@ -51,22 +50,21 @@ class _OpenImAppState extends State<OpenImApp> {
     }
 
     final qp = Uri.base.queryParameters;
-    final liveParam = qp['live'];
-    final isLive = _kEnvLive || liveParam == '1' || liveParam == 'true';
-    if (!isLive) {
-      _ownedStore = AppStore();
-      return;
-    }
+    final queryServer = (qp['server'] ?? '').trim();
+    final envServer = _kEnvServerUrl.trim();
 
-    String serverUrl = (qp['server'] != null && qp['server']!.isNotEmpty)
-        ? qp['server']!
-        : _kEnvServerUrl;
-    if ((qp['server'] == null || qp['server']!.isEmpty) &&
-        kIsWeb &&
-        (_kEnvServerUrl.isEmpty || _kEnvServerUrl == 'auto') &&
+    String serverUrl;
+    if (queryServer.isNotEmpty) {
+      serverUrl = queryServer;
+    } else if (envServer.isNotEmpty && envServer != 'auto') {
+      serverUrl = envServer;
+    } else if (kIsWeb &&
         (Uri.base.scheme == 'http' || Uri.base.scheme == 'https')) {
       serverUrl = Uri.base.origin;
+    } else {
+      serverUrl = OpenImApiClient.defaultDevBaseUrl;
     }
+
     final devUser = (qp['user'] != null && qp['user']!.isNotEmpty)
         ? qp['user']!
         : _kEnvDevUser;
@@ -75,7 +73,6 @@ class _OpenImAppState extends State<OpenImApp> {
     _ownedStore = AppStore(
       apiClient: OpenImApiClient(baseUrl: serverUrl),
       liveSyncEnabled: true,
-      seedInitialData: false,
     );
     if (joinCode.isNotEmpty) {
       _ownedStore.setPendingRoomInviteCode(joinCode);

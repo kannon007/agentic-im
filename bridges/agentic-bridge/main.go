@@ -77,7 +77,8 @@ func runDaemonCmd(args []string) error {
 	openclawLocal := fs.Bool("openclaw-local", parseEnvBool("OPENIM_OPENCLAW_LOCAL", false), "Pass --local to openclaw agent")
 	stateless := fs.Bool("stateless", parseEnvBool("OPENIM_STATELESS", false), "Disable per-room session resume")
 	workDir := fs.String("workdir", getenv("OPENIM_WORKDIR", ""), "Working directory for spawned desktop agent")
-	skillFile := fs.String("skill-file", getenv("OPENIM_BOT_SKILL_FILE", ""), "Optional SKILL.md path injected into turns")
+	skillFile := fs.String("skill-file", getenv("OPENIM_BOT_SKILL_FILE", ""), "Optional SKILL.md path(s) injected into turns (comma-separated)")
+	handleAllMessages := fs.Bool("handle-all-messages", parseEnvBool("OPENIM_HANDLE_ALL_MESSAGES", false), "Handle non-mentioned human chat.message events (for passive group-app capture)")
 	sessionFile := fs.String("session-file", getenv("OPENIM_SESSION_FILE", defaultSessionPath()), "JSON path persisting per-room session IDs")
 	maxConc := fs.Int("max-concurrency", parseEnvInt("OPENIM_MAX_CONCURRENCY", 2), "Max concurrent agent turns across rooms")
 	execTimeoutRaw := fs.String("exec-timeout", getenv("OPENIM_EXEC_TIMEOUT", "180s"), "Agent turn execution timeout")
@@ -147,17 +148,18 @@ func runDaemonCmd(args []string) error {
 
 	logger := log.New(os.Stdout, "[agentic-bridge] ", log.LstdFlags)
 	d, err := daemon.New(daemon.Config{
-		ServerURL:      *serverURL,
-		BotID:          *botID,
-		BotKey:         resolvedKey,
-		WorkspaceID:    *workspaceID,
-		Adapter:        ag,
-		SkillFile:      strings.TrimSpace(*skillFile),
-		WorkDir:        strings.TrimSpace(*workDir),
-		SessionFile:    strings.TrimSpace(*sessionFile),
-		MaxConcurrency: *maxConc,
-		DisableTaskAPI: *disableTaskAPI,
-		Logger:         logger,
+		ServerURL:         *serverURL,
+		BotID:             *botID,
+		BotKey:            resolvedKey,
+		WorkspaceID:       *workspaceID,
+		Adapter:           ag,
+		SkillFile:         strings.TrimSpace(*skillFile),
+		HandleAllMessages: *handleAllMessages,
+		WorkDir:           strings.TrimSpace(*workDir),
+		SessionFile:       strings.TrimSpace(*sessionFile),
+		MaxConcurrency:    *maxConc,
+		DisableTaskAPI:    *disableTaskAPI,
+		Logger:            logger,
 	})
 	if err != nil {
 		return err
@@ -219,7 +221,7 @@ func runSetupCmd(args []string) error {
 	serverURL := fs.String("server", getenv("OPENIM_SERVER_URL", "http://127.0.0.1:8090"), "agentic-im-server base URL")
 	botID := fs.String("bot-id", getenv("OPENIM_BOT_ID", ""), "Bot ID")
 	workDir := fs.String("workdir", ".", "Target workspace directory for daemon")
-	skillFile := fs.String("skill-file", "./bridges/skills/agentic-im-bot-reply/SKILL.md", "Skill markdown file path")
+	skillFile := fs.String("skill-file", "./skills/agentic-im/SKILL.md", "Skill markdown file path(s) (comma-separated)")
 	binary := fs.String("binary", "agentic-bridge", "agentic-bridge executable name or path")
 	if err := fs.Parse(args); err != nil {
 		return err

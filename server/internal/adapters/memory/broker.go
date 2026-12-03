@@ -20,6 +20,7 @@ type subscriber struct {
 	stream  string
 	group   string
 	ch      chan brokerMsg
+	done    chan struct{}
 	cancel  context.CancelFunc
 	closed  bool
 	handler func(ctx context.Context, partitionKey string, payload []byte)
@@ -44,7 +45,11 @@ func (s *subscriber) shutdown() {
 		s.cancel()
 		close(s.ch)
 	}
+	done := s.done
 	s.mu.Unlock()
+	if done != nil {
+		<-done
+	}
 }
 
 type Broker struct {
@@ -142,6 +147,7 @@ func (b *Broker) Subscribe(ctx context.Context, stream, group string, handler fu
 		stream:  stream,
 		group:   group,
 		ch:      make(chan brokerMsg, 256),
+		done:    make(chan struct{}),
 		cancel:  cancel,
 		handler: handler,
 	}
@@ -152,6 +158,7 @@ func (b *Broker) Subscribe(ctx context.Context, stream, group string, handler fu
 	b.mu.Unlock()
 
 	go func() {
+		defer close(sub.done)
 		for {
 			select {
 			case <-subCtx.Done():

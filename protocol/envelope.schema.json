@@ -19,7 +19,7 @@
   "properties": {
     "workspace_id": { "type": "string", "minLength": 1, "maxLength": 64 },
     "room_id": { "type": "string", "minLength": 1, "maxLength": 64 },
-    "seq": { "type": "integer", "minimum": 1 },
+    "seq": { "type": "integer", "minimum": 0 },
     "event_id": { "type": "string", "minLength": 1, "maxLength": 128 },
     "kind": {
       "type": "string",
@@ -27,14 +27,19 @@
         "chat.message",
         "chat.reaction",
         "chat.message_retracted",
+        "chat.recalled",
+        "chat.edited",
         "agent.task_queued",
         "a2ui.card_created",
         "a2ui.card_answered",
+        "a2ui.message_action",
+        "a2ui.message_patched",
         "app.installed",
         "app.upgraded",
         "app.rolled_back",
         "app.state_patched",
         "app.state_reverted",
+        "room.pins_updated",
         "system.notice",
         "system.circuit_broken"
       ]

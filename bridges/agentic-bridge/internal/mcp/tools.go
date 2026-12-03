@@ -179,14 +179,14 @@ func (ts *Toolset) Entries() []ToolEntry {
 		{
 			Definition: ToolDefinition{
 				Name:        "im_room_app",
-				Description: "List, create/upsert, or transition entities in a declarative Room App with optimistic locking.",
+				Description: "List, create/upsert, transition, or delete entities in a declarative Room App with optimistic locking.",
 				InputSchema: map[string]any{
 					"type":     "object",
 					"required": []string{"room_id", "app_id", "action"},
 					"properties": map[string]any{
 						"room_id":            map[string]any{"type": "string"},
 						"app_id":             map[string]any{"type": "string"},
-						"action":             map[string]any{"type": "string", "enum": []string{"list", "upsert", "transition"}},
+						"action":             map[string]any{"type": "string", "enum": []string{"list", "upsert", "transition", "delete"}},
 						"entity_id":          map[string]any{"type": "string"},
 						"status":             map[string]any{"type": "string", "description": "Initial status on upsert or next_status on transition."},
 						"fields":             map[string]any{"type": "object"},
@@ -760,8 +760,23 @@ func (ts *Toolset) handleRoomApp(ctx context.Context, raw json.RawMessage) (any,
 		}
 		return map[string]any{"event": ev}, nil
 
+	case "delete":
+		entityID := strings.TrimSpace(args.EntityID)
+		if entityID == "" {
+			return nil, NewToolError("entity_id is required for action=delete")
+		}
+		if err := ts.client.DeleteAppEntity(ctx, ts.cfg.WorkspaceID, args.RoomID, appID, entityID); err != nil {
+			return nil, NewToolError("delete entity failed: %v", err)
+		}
+		return map[string]any{
+			"deleted":   true,
+			"room_id":   args.RoomID,
+			"app_id":    appID,
+			"entity_id": entityID,
+		}, nil
+
 	default:
-		return nil, NewToolError("unsupported action %q (must be list, upsert, or transition)", action)
+		return nil, NewToolError("unsupported action %q (must be list, upsert, transition, or delete)", action)
 	}
 }
 

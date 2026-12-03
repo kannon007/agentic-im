@@ -16,18 +16,20 @@ const (
 type EventKind string
 
 const (
-	EventChatMessage      EventKind = "chat.message"
-	EventChatReaction     EventKind = "chat.reaction"
-	EventChatRecalled     EventKind = "chat.recalled"
-	EventChatEdited       EventKind = "chat.edited"
-	EventAgentTaskQueued  EventKind = "agent.task_queued"
-	EventA2UICardCreated  EventKind = "a2ui.card_created"
-	EventA2UICardAnswered EventKind = "a2ui.card_answered"
-	EventAppInstalled     EventKind = "app.installed"
-	EventAppUpgraded      EventKind = "app.upgraded"
-	EventAppRolledBack    EventKind = "app.rolled_back"
-	EventAppStatePatched  EventKind = "app.state_patched"
-	EventSystemNotice     EventKind = "system.notice"
+	EventChatMessage       EventKind = "chat.message"
+	EventChatReaction      EventKind = "chat.reaction"
+	EventChatRecalled      EventKind = "chat.recalled"
+	EventChatEdited        EventKind = "chat.edited"
+	EventAgentTaskQueued   EventKind = "agent.task_queued"
+	EventA2UICardCreated   EventKind = "a2ui.card_created"
+	EventA2UICardAnswered  EventKind = "a2ui.card_answered"
+	EventA2UIMessageAction EventKind = "a2ui.message_action"
+	EventAppInstalled      EventKind = "app.installed"
+	EventAppUpgraded       EventKind = "app.upgraded"
+	EventAppRolledBack     EventKind = "app.rolled_back"
+	EventAppStatePatched   EventKind = "app.state_patched"
+	EventRoomPinsUpdated   EventKind = "room.pins_updated"
+	EventSystemNotice      EventKind = "system.notice"
 )
 
 type MicroCapsule struct {
@@ -183,6 +185,7 @@ type AppEntity struct {
 	Fields      map[string]any `json:"fields"`
 	SourceSeq   int64          `json:"source_seq"`
 	UpdatedAtMs int64          `json:"updated_at_ms"`
+	ExpiresAtMs int64          `json:"expires_at_ms,omitempty"`
 	Version     int            `json:"version"`
 }
 
@@ -196,6 +199,15 @@ type RoomMember struct {
 	AppCapability string    `json:"app_capability,omitempty"`
 }
 
+type PinnedMessage struct {
+	Seq          int64  `json:"seq"`
+	Label        string `json:"label"`
+	PinnedBy     string `json:"pinned_by"`
+	PinnedByName string `json:"pinned_by_name,omitempty"`
+	PinnedAtMs   int64  `json:"pinned_at_ms"`
+	ExpiresAtMs  int64  `json:"expires_at_ms,omitempty"`
+}
+
 type Room struct {
 	WorkspaceID    string                 `json:"workspace_id"`
 	RoomID         string                 `json:"room_id"`
@@ -205,6 +217,7 @@ type Room struct {
 	Members        []RoomMember           `json:"members"`
 	Apps           map[string]AppSpec     `json:"apps"`
 	AppEntities    map[string][]AppEntity `json:"app_entities"`
+	PinnedMessages []PinnedMessage        `json:"pinned_messages,omitempty"`
 	LastSeq        int64                  `json:"last_seq"`
 	LastVisibleSeq int64                  `json:"last_visible_seq"`
 }
@@ -266,6 +279,7 @@ type PostMessageRequest struct {
 	Text           string         `json:"text"`
 	HopCount       int            `json:"hop_count,omitempty"`
 	Payload        map[string]any `json:"payload,omitempty"`
+	A2UI           map[string]any `json:"a2ui,omitempty"`
 }
 
 type PostMessageResponse struct {
@@ -363,7 +377,7 @@ func DecodeWSMessage(raw []byte) (DecodedWSMessage, error) {
 		}
 		if len(env.Payload) > 0 {
 			var d BotDelivery
-			if err := json.Unmarshal(env.Payload, &d); err == nil && d.Event.Seq > 0 {
+			if err := json.Unmarshal(env.Payload, &d); err == nil && (d.Event.Seq > 0 || d.Event.Kind != "") {
 				if d.BotID == "" {
 					d.BotID = env.BotID
 				}

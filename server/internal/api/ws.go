@@ -372,8 +372,14 @@ func (g *WSGateway) Close() error {
 }
 
 func (g *WSGateway) onRoomEvent(ctx context.Context, _ string, payload []byte) {
+	if ctx.Err() != nil {
+		return
+	}
 	var ev domain.RoomEvent
 	if err := json.Unmarshal(payload, &ev); err != nil {
+		return
+	}
+	if ctx.Err() != nil {
 		return
 	}
 	room, ok, err := g.kernel.GetRoom(ctx, ev.WorkspaceID, ev.RoomID)

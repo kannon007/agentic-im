@@ -2,11 +2,14 @@ package kernel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kannon007/agentic-im/server/internal/adapters/memory"
 	"github.com/kannon007/agentic-im/server/internal/adapters/pebble"
@@ -693,7 +696,10 @@ func TestAppGovernanceCooldownUpgradeRollbackAndExternalURL(t *testing.T) {
 		// Valid additive upgrade succeeds & rollback restores v1
 		goodV2 := v1
 		goodV2.Version = 2
-		goodV2.Fields = append(append([]domain.AppField(nil), v1.Fields...), domain.AppField{Key: "priority", Label: "Priority", Type: "string"})
+		goodV2.Fields = []domain.AppField{
+			{Key: "title", Label: "Title", Type: "string"},
+			{Key: "priority", Label: "Priority", Type: "string"},
+		}
 		goodV2.FSM.States = append(append([]string(nil), v1.FSM.States...), "in_progress")
 		if _, upgSpec, err := k.UpgradeApp(ctx, "ws_default", "room_apps", "tasks", "bot_mgr", domain.ActorBot, goodV2); err != nil || upgSpec.Version != 2 {
 			t.Fatalf("valid upgrade failed: %+v err=%v", upgSpec, err)
@@ -1272,4 +1278,1943 @@ func TestReversePaginationAndSearchIsolation(t *testing.T) {
 			t.Fatalf("old pre-edit text should not match: %+v err=%v", oldEditSearch, err)
 		}
 	})
+}
+
+func TestUndoStackBoundedPerRoom(t *testing.T) {
+	ctx := context.Background()
+	forEachDriver(t, func(t *testing.T, k *Kernel) {
+		const (
+			wsID   = "ws_default"
+			roomID = "room_undo_cap"
+			appID  = "stock-board"
+			total  = maxUndoStackPerRoom + 25 // 75 upserts
+		)
+		if _, err := k.CreateRoom(ctx, domain.Room{
+			WorkspaceID: wsID,
+			RoomID:      roomID,
+			Name:        "Undo Cap Room",
+			Members: []domain.RoomMember{
+				{ID: "u_admin", Name: "Admin", Kind: domain.ActorHuman, IsAdmin: true},
+				{ID: "bot_ticker", Name: "TickerBot", Kind: domain.ActorBot, OwnerUserID: "u_admin", AppCapability: domain.AppCapWriteOnly},
+			},
+		}); err != nil {
+			t.Fatalf("CreateRoom: %v", err)
+		}
+		if _, err := k.InstallApp(ctx, wsID, roomID, "u_admin", domain.ActorHuman, domain.AppSpec{
+			AppID:                appID,
+			Name:                 "Stock Gains",
+			Version:              1,
+			EntityName:           "Ticker",
+			AuthorizedWriterBots: []string{"bot_ticker"},
+			Fields:               []domain.AppField{{Key: "tick", Label: "Tick", Type: "string"}},
+			Surface:              domain.AppSurface{Layout: "list", PrimaryTitleField: "tick"},
+		}); err != nil {
+			t.Fatalf("InstallApp: %v", err)
+		}
+
+		for i := 1; i <= total; i++ {
+			if _, err := k.UpsertAppEntityByBot(ctx, wsID, roomID, appID, "bot_ticker", domain.AppEntity{
+				EntityID:  "AAPL",
+				CreatorID: "bot_ticker",
+				Fields:    map[string]any{"tick": fmt.Sprintf("tick-%d", i)},
+			}, fmt.Sprintf("tick %d", i)); err != nil {
+				t.Fatalf("upsert %d: %v", i, err)
+			}
+		}
+
+		rk := roomKey(wsID, roomID)
+		k.undoMu.Lock()
+		gotLen := len(k.undoStacks[rk])
+		k.undoMu.Unlock()
+		if gotLen != maxUndoStackPerRoom {
+			t.Fatalf("expected undo stack capped at %d, got %d", maxUndoStackPerRoom, gotLen)
+		}
+
+		// Undo once and verify it restores the previous upsert (tick-74)
+		if _, err := k.UndoLastAppPatch(ctx, wsID, roomID, appID, "u_admin"); err != nil {
+			t.Fatalf("first UndoLastAppPatch: %v", err)
+		}
+		syncResp, err := k.SyncRoom(ctx, wsID, roomID, "u_admin", domain.ActorHuman, 0)
+		if err != nil {
+			t.Fatalf("SyncRoom: %v", err)
+		}
+		ents := syncResp.Room.AppEntities[appID]
+		if len(ents) != 1 || ents[0].Fields["tick"] != fmt.Sprintf("tick-%d", total-1) {
+			t.Fatalf("expected restored tick-%d, got %+v", total-1, ents)
+		}
+
+		// Drain the remaining 49 retained undo entries
+		for i := 1; i < maxUndoStackPerRoom; i++ {
+			if _, err := k.UndoLastAppPatch(ctx, wsID, roomID, appID, "u_admin"); err != nil {
+				t.Fatalf("undo #%d failed: %v", i+1, err)
+			}
+		}
+		// One more undo must report ErrNothingToUndo
+		if _, err := k.UndoLastAppPatch(ctx, wsID, roomID, appID, "u_admin"); !errors.Is(err, domain.ErrNothingToUndo) {
+			t.Fatalf("expected ErrNothingToUndo after draining capped stack, got %v", err)
+		}
+	})
+}
+
+func TestStateOnlyEntityRefreshDoesNotPolluteEventLog(t *testing.T) {
+	ctx := context.Background()
+	forEachDriver(t, func(t *testing.T, k *Kernel) {
+		const (
+			wsID      = "ws_default"
+			roomID    = "room_state_only"
+			appID     = "stock-board"
+			refreshes = 50
+		)
+		if _, err := k.CreateRoom(ctx, domain.Room{
+			WorkspaceID: wsID,
+			RoomID:      roomID,
+			Name:        "State-Only Refresh Room",
+			Members: []domain.RoomMember{
+				{ID: "u_admin", Name: "Admin", Kind: domain.ActorHuman, IsAdmin: true},
+				{ID: "bot_ticker", Name: "TickerBot", Kind: domain.ActorBot, OwnerUserID: "u_admin", AppCapability: domain.AppCapWriteOnly},
+			},
+		}); err != nil {
+			t.Fatalf("CreateRoom: %v", err)
+		}
+		if _, err := k.InstallApp(ctx, wsID, roomID, "u_admin", domain.ActorHuman, domain.AppSpec{
+			AppID:                appID,
+			Name:                 "Stock Gains",
+			Version:              1,
+			EntityName:           "Ticker",
+			AuthorizedWriterBots: []string{"bot_ticker"},
+			Fields: []domain.AppField{
+				{Key: "title", Label: "Symbol", Type: "string"},
+				{Key: "price", Label: "Price", Type: "string"},
+			},
+			FSM:     domain.AppFSM{Initial: "active", States: []string{"active", "archived"}},
+			Surface: domain.AppSurface{Layout: "list", PrimaryTitleField: "title"},
+		}); err != nil {
+			t.Fatalf("InstallApp: %v", err)
+		}
+
+		// Subscribe to broker to capture real-time Seq=0 state_only events.
+		stateOnlyCh := make(chan domain.RoomEvent, refreshes+10)
+		unsub, err := k.Drivers().Broker.Subscribe(ctx, ports.StreamRoomEvents, "test-state-only", func(_ context.Context, _ string, payload []byte) {
+			var ev domain.RoomEvent
+			if err := json.Unmarshal(payload, &ev); err != nil {
+				return
+			}
+			if ev.RoomID == roomID && ev.Kind == domain.EventAppStatePatched && ev.Seq == 0 {
+				stateOnlyCh <- ev
+			}
+		})
+		if err != nil {
+			t.Fatalf("Broker.Subscribe: %v", err)
+		}
+		defer unsub()
+
+		// Initial entity creation MUST still append a RoomEvent (version 1) and push to undoStacks.
+		createEv, err := k.UpsertAppEntityByBot(ctx, wsID, roomID, appID, "bot_ticker", domain.AppEntity{
+			EntityID:  "AAPL",
+			CreatorID: "bot_ticker",
+			Status:    "active",
+			Fields:    map[string]any{"title": "AAPL", "price": "100.00"},
+		}, "")
+		if err != nil {
+			t.Fatalf("initial entity create: %v", err)
+		}
+		if createEv.Seq == 0 {
+			t.Fatalf("expected initial entity creation to have Seq > 0, got 0")
+		}
+
+		baseSync, err := k.SyncRoom(ctx, wsID, roomID, "u_admin", domain.ActorHuman, 0)
+		if err != nil {
+			t.Fatalf("baseline SyncRoom: %v", err)
+		}
+		baseSeq := baseSync.Room.LastSeq
+		baseEventCount := len(baseSync.Events)
+
+		rk := roomKey(wsID, roomID)
+		k.undoMu.Lock()
+		baseUndoLen := len(k.undoStacks[rk])
+		k.undoMu.Unlock()
+
+		// Run 50 silent in-place field refreshes (same entity, same status, empty micro_capsule_text).
+		for i := 1; i <= refreshes; i++ {
+			ev, ent, dedup, err := k.UpsertAppEntity(ctx, UpsertEntityInput{
+				WorkspaceID: wsID,
+				RoomID:      roomID,
+				AppID:       appID,
+				ActorID:     "bot_ticker",
+				ActorKind:   domain.ActorBot,
+				Entity: domain.AppEntity{
+					EntityID: "AAPL",
+					Status:   "active",
+					Fields:   map[string]any{"title": "AAPL", "price": fmt.Sprintf("%d.00", 100+i)},
+				},
+			})
+			if err != nil {
+				t.Fatalf("silent refresh %d: %v", i, err)
+			}
+			if dedup {
+				t.Fatalf("silent refresh %d unexpectedly deduped", i)
+			}
+			if ev.Seq != 0 || ev.Kind != domain.EventAppStatePatched || ev.Payload["state_only"] != true {
+				t.Fatalf("silent refresh %d expected Seq=0 state_only=true EventAppStatePatched, got %+v", i, ev)
+			}
+			if ent.Version != 1+i {
+				t.Fatalf("silent refresh %d expected version=%d, got %d", i, 1+i, ent.Version)
+			}
+		}
+
+		// Verify room.LastSeq, EventStore event count, and undoStacks are completely unchanged,
+		// while AppEntities holds the latest value and version == 51.
+		afterSync, err := k.SyncRoom(ctx, wsID, roomID, "u_admin", domain.ActorHuman, 0)
+		if err != nil {
+			t.Fatalf("after SyncRoom: %v", err)
+		}
+		if afterSync.Room.LastSeq != baseSeq {
+			t.Fatalf("expected room.LastSeq unchanged (%d), got %d", baseSeq, afterSync.Room.LastSeq)
+		}
+		if len(afterSync.Events) != baseEventCount {
+			t.Fatalf("expected EventStore event count unchanged (%d), got %d", baseEventCount, len(afterSync.Events))
+		}
+		k.undoMu.Lock()
+		afterUndoLen := len(k.undoStacks[rk])
+		k.undoMu.Unlock()
+		if afterUndoLen != baseUndoLen {
+			t.Fatalf("expected undoStacks length unchanged (%d), got %d", baseUndoLen, afterUndoLen)
+		}
+		ents := afterSync.Room.AppEntities[appID]
+		if len(ents) != 1 || ents[0].Version != 51 || ents[0].Fields["price"] != "150.00" {
+			t.Fatalf("expected AppEntities updated to version=51 price=150.00, got %+v", ents)
+		}
+
+		// Verify broker received all 50 real-time Seq=0 state_only=true events.
+		deadline := time.After(3 * time.Second)
+		received := 0
+		for received < refreshes {
+			select {
+			case ev := <-stateOnlyCh:
+				if ev.Seq != 0 || ev.Kind != domain.EventAppStatePatched || ev.Payload["state_only"] != true {
+					t.Fatalf("unexpected broker event: %+v", ev)
+				}
+				received++
+			case <-deadline:
+				t.Fatalf("timed out waiting for broker state_only events: received %d/%d", received, refreshes)
+			}
+		}
+	})
+}
+
+func TestAppSpecA2UITemplateValidation(t *testing.T) {
+	v1 := domain.AppSpec{
+		Runtime: domain.AppRuntimeDeclarative,
+		AppID:   "watchlist",
+		Name:    "Watchlist",
+		Version: 1,
+		Fields: []domain.AppField{
+			{Key: "title", Label: "Title", Type: "string", Required: true},
+			{Key: "change_pct", Label: "Change", Type: "string"},
+			{Key: "pickers", Label: "Pickers", Type: "array"},
+		},
+		FSM: domain.AppFSM{Initial: "active", States: []string{"active", "archived"}},
+		Surface: domain.AppSurface{
+			Layout:            "card_list",
+			PrimaryTitleField: "title",
+		},
+	}
+	if err := ValidateAppSpec(&v1); err != nil {
+		t.Fatalf("ValidateAppSpec v1 failed: %v", err)
+	}
+
+	// Valid A2UI item_template using Expandable + Repeat + Badge + JumpLink.
+	validTemplate := map[string]any{
+		"type": "Column",
+		"gap":  6,
+		"children": []any{
+			map[string]any{
+				"type":    "Row",
+				"justify": "space_between",
+				"children": []any{
+					map[string]any{"type": "Text", "value": "${fields.title}", "weight": "semibold"},
+					map[string]any{"type": "Badge", "value": "${fields.change_pct}", "tone_by_sign": "red_up"},
+				},
+			},
+			map[string]any{
+				"type":         "Expandable",
+				"default_open": false,
+				"summary":      map[string]any{"type": "Text", "value": "Pickers", "size": "sm"},
+				"content": map[string]any{
+					"type":       "Repeat",
+					"each":       "fields.pickers",
+					"empty_text": "No pickers yet",
+					"item": map[string]any{
+						"type": "Row",
+						"gap":  8,
+						"children": []any{
+							map[string]any{"type": "Badge", "value": "${item.name}"},
+							map[string]any{"type": "JumpLink", "label": "View msg", "seq": "${item.seq}"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	// Additive upgrade adding surface.item_template succeeds.
+	v2 := v1
+	v2.Version = 2
+	v2.Surface.ItemTemplate = validTemplate
+	if err := ValidateAppSpec(&v2); err != nil {
+		t.Fatalf("ValidateAppSpec v2 with valid item_template failed: %v", err)
+	}
+	if err := ValidateAdditiveUpgrade(v1, v2); err != nil {
+		t.Fatalf("ValidateAdditiveUpgrade v1->v2 adding item_template failed: %v", err)
+	}
+
+	// Additive upgrade updating surface.item_template succeeds.
+	v3 := v2
+	v3.Version = 3
+	v3.Surface.ItemTemplate = map[string]any{
+		"type": "Column",
+		"children": []any{
+			map[string]any{"type": "KeyValue", "label": "Ticker", "value": "${fields.title}"},
+			map[string]any{"type": "Divider"},
+			map[string]any{"type": "Button", "label": "Archive", "action": "transition:archived"},
+		},
+	}
+	if err := ValidateAppSpec(&v3); err != nil {
+		t.Fatalf("ValidateAppSpec v3 updating item_template failed: %v", err)
+	}
+	if err := ValidateAdditiveUpgrade(v2, v3); err != nil {
+		t.Fatalf("ValidateAdditiveUpgrade v2->v3 updating item_template failed: %v", err)
+	}
+
+	// Disallowed component types must be rejected.
+	for _, disallowed := range []string{"HttpFetch", "Script"} {
+		badSpec := v2
+		badSpec.Surface.ItemTemplate = map[string]any{
+			"type": "Column",
+			"children": []any{
+				map[string]any{"type": disallowed, "value": "https://evil.example"},
+			},
+		}
+		if err := ValidateAppSpec(&badSpec); err == nil {
+			t.Fatalf("expected ValidateAppSpec to reject disallowed component type %q", disallowed)
+		}
+	}
+
+	// Depth > 8 must be rejected (chain of 9 nested Columns).
+	deepNode := map[string]any{"type": "Text", "value": "leaf"}
+	for i := 0; i < 8; i++ {
+		deepNode = map[string]any{
+			"type":     "Column",
+			"children": []any{deepNode},
+		}
+	}
+	deepSpec := v2
+	deepSpec.Surface.ItemTemplate = deepNode
+	if err := ValidateAppSpec(&deepSpec); err == nil {
+		t.Fatalf("expected ValidateAppSpec to reject item_template exceeding max depth 8")
+	}
+
+	// Node count > 64 must be rejected (root Column + 64 Text children = 65 nodes).
+	tooManyChildren := make([]any, 64)
+	for i := range tooManyChildren {
+		tooManyChildren[i] = map[string]any{"type": "Text", "value": fmt.Sprintf("item-%d", i)}
+	}
+	wideSpec := v2
+	wideSpec.Surface.ItemTemplate = map[string]any{
+		"type":     "Column",
+		"children": tooManyChildren,
+	}
+	if err := ValidateAppSpec(&wideSpec); err == nil {
+		t.Fatalf("expected ValidateAppSpec to reject item_template exceeding max node count 64")
+	}
+}
+
+func TestAppSpecExternalLinkAndSortByValidation(t *testing.T) {
+	baseSpec := func() domain.AppSpec {
+		return domain.AppSpec{
+			Runtime: domain.AppRuntimeDeclarative,
+			AppID:   "stock-rank",
+			Name:    "Stock Rank",
+			Version: 1,
+			Fields: []domain.AppField{
+				{Key: "title", Label: "Title", Type: "string", Required: true},
+				{Key: "change_pct", Label: "Change", Type: "number"},
+				{Key: "quote_url", Label: "Quote URL", Type: "string"},
+			},
+			FSM: domain.AppFSM{Initial: "active", States: []string{"active"}},
+			Surface: domain.AppSurface{
+				Layout:            "card_list",
+				PrimaryTitleField: "title",
+				SortBy: &domain.AppSortConfig{
+					Field: "change_pct",
+					Order: "desc",
+					Type:  "number",
+				},
+				ItemTemplate: map[string]any{
+					"type": "Column",
+					"children": []any{
+						map[string]any{
+							"type":  "ExternalLink",
+							"label": "Open Quote",
+							"url":   "https://quote.example.com/aapl",
+						},
+						map[string]any{
+							"type":  "ExternalLink",
+							"label": "Dynamic Link",
+							"url":   "{{fields.quote_url}}",
+						},
+					},
+				},
+			},
+		}
+	}
+
+	// Valid ExternalLink (static https, http, interpolated https, single {{...}} expression) and valid sort_by must pass.
+	spec := baseSpec()
+	spec.Surface.ItemTemplate = map[string]any{
+		"type": "Column",
+		"children": []any{
+			map[string]any{"type": "ExternalLink", "label": "HTTPS", "url": "https://quote.example.com/aapl"},
+			map[string]any{"type": "ExternalLink", "label": "HTTP", "url": "http://127.0.0.1:8080/live"},
+			map[string]any{"type": "ExternalLink", "label": "Interpolated", "url": "https://quote.example.com/{{$.ticker}}"},
+			map[string]any{"type": "ExternalLink", "label": "Dynamic", "url": "{{fields.quote_url}}"},
+			map[string]any{"type": "ExternalLink", "label": "DynamicSpaced", "url": "{{ $.quote_url }}"},
+			map[string]any{"type": "ExternalLink", "label": "Empty", "url": ""},
+			map[string]any{
+				"type": "Repeat",
+				"each": "$.links",
+				"template": map[string]any{
+					"type":  "ExternalLink",
+					"label": "{{item.label}}",
+					"url":   "{{item.url}}",
+				},
+			},
+		},
+	}
+	if err := ValidateAppSpec(&spec); err != nil {
+		t.Fatalf("expected valid ExternalLink + Repeat.template + sort_by spec to pass, got %v", err)
+	}
+
+	// Default/empty order & type in sort_by must also pass.
+	defaultSortSpec := baseSpec()
+	defaultSortSpec.Surface.SortBy = &domain.AppSortConfig{Field: "title"}
+	if err := ValidateAppSpec(&defaultSortSpec); err != nil {
+		t.Fatalf("expected sort_by with default order/type to pass, got %v", err)
+	}
+
+	// Dangerous schemes, template-wrapper bypasses, control chars, and non-http(s) URLs must be rejected.
+	for _, badURL := range []string{
+		"javascript:alert(1)",
+		"  JAVASCRIPT:void(0)",
+		"data:text/html,<script>alert(1)</script>",
+		"file:///etc/passwd",
+		"vbscript:msgbox(1)",
+		"blob:https://example.com/uuid",
+		"{{$.a}}javascript:alert(1){{$.b}}",
+		"{{$.a}}{{$.b}}",
+		"{{}}",
+		"{{   }}",
+		"{{javascript:alert(1)}}",
+		"{{$.a}}javascript:alert(1)",
+		"java\tscript:alert(1)",
+		"java\nscript:alert(1)",
+		"\x00https://example.com/ok",
+		"https://example.com/\r\nX-Test: 1",
+		"ftp://example.com/file",
+		"mailto:user@example.com",
+		"//evil.example.com/path",
+		"/relative/path",
+		"https:///no-host",
+	} {
+		badSpec := baseSpec()
+		badSpec.Surface.ItemTemplate = map[string]any{
+			"type": "Column",
+			"children": []any{
+				map[string]any{
+					"type":  "ExternalLink",
+					"label": "Bad Link",
+					"url":   badURL,
+				},
+			},
+		}
+		if err := ValidateAppSpec(&badSpec); !errors.Is(err, domain.ErrInvalidExternalURL) {
+			t.Fatalf("expected ErrInvalidExternalURL for ExternalLink url %q, got %v", badURL, err)
+		}
+
+		// Same validation must apply inside Repeat.template and Button.action.url.
+		repeatBadSpec := baseSpec()
+		repeatBadSpec.Surface.ItemTemplate = map[string]any{
+			"type": "Repeat",
+			"each": "$.items",
+			"template": map[string]any{
+				"type":   "Button",
+				"label":  "Open",
+				"action": map[string]any{"type": "open_url", "url": badURL},
+			},
+		}
+		if err := ValidateAppSpec(&repeatBadSpec); !errors.Is(err, domain.ErrInvalidExternalURL) {
+			t.Fatalf("expected ErrInvalidExternalURL for Repeat.template Button action.url %q, got %v", badURL, err)
+		}
+	}
+
+	// Repeat.template must enforce component allowlist, object type, depth <= 8, and node count <= 64.
+	for _, disallowed := range []string{"Script", "HttpFetch"} {
+		badRepeatSpec := baseSpec()
+		badRepeatSpec.Surface.ItemTemplate = map[string]any{
+			"type": "Repeat",
+			"each": "$.items",
+			"template": map[string]any{
+				"type":  disallowed,
+				"value": "pwn",
+			},
+		}
+		if err := ValidateAppSpec(&badRepeatSpec); err == nil {
+			t.Fatalf("expected ValidateAppSpec to reject disallowed component %q under Repeat.template", disallowed)
+		}
+	}
+	nonObjTemplateSpec := baseSpec()
+	nonObjTemplateSpec.Surface.ItemTemplate = map[string]any{
+		"type":     "Repeat",
+		"each":     "$.items",
+		"template": "not-an-object",
+	}
+	if err := ValidateAppSpec(&nonObjTemplateSpec); err == nil {
+		t.Fatalf("expected ValidateAppSpec to reject non-object Repeat.template")
+	}
+
+	// Depth > 8 via Repeat.template (root Repeat + 8 nested Repeat.template = depth 9).
+	deepRepeat := map[string]any{"type": "Text", "value": "leaf"}
+	for i := 0; i < 8; i++ {
+		deepRepeat = map[string]any{
+			"type":     "Repeat",
+			"each":     "$.items",
+			"template": deepRepeat,
+		}
+	}
+	deepRepeatSpec := baseSpec()
+	deepRepeatSpec.Surface.ItemTemplate = deepRepeat
+	if err := ValidateAppSpec(&deepRepeatSpec); err == nil {
+		t.Fatalf("expected ValidateAppSpec to reject Repeat.template exceeding max depth 8")
+	}
+
+	// Node count > 64 via Repeat.template (Repeat + Column + 63 Text children = 65 nodes).
+	tooManyRepeatChildren := make([]any, 63)
+	for i := range tooManyRepeatChildren {
+		tooManyRepeatChildren[i] = map[string]any{"type": "Text", "value": fmt.Sprintf("n-%d", i)}
+	}
+	countRepeatSpec := baseSpec()
+	countRepeatSpec.Surface.ItemTemplate = map[string]any{
+		"type": "Repeat",
+		"each": "$.items",
+		"template": map[string]any{
+			"type":     "Column",
+			"children": tooManyRepeatChildren,
+		},
+	}
+	if err := ValidateAppSpec(&countRepeatSpec); err == nil {
+		t.Fatalf("expected ValidateAppSpec to reject Repeat.template exceeding max node count 64")
+	}
+
+	// Invalid sort_by.order must be rejected.
+	badOrderSpec := baseSpec()
+	badOrderSpec.Surface.SortBy = &domain.AppSortConfig{
+		Field: "change_pct",
+		Order: "random",
+		Type:  "number",
+	}
+	if err := ValidateAppSpec(&badOrderSpec); err == nil {
+		t.Fatalf("expected ValidateAppSpec to reject invalid sort_by.order")
+	}
+
+	// Invalid sort_by.type must be rejected.
+	badTypeSpec := baseSpec()
+	badTypeSpec.Surface.SortBy = &domain.AppSortConfig{
+		Field: "change_pct",
+		Order: "asc",
+		Type:  "boolean",
+	}
+	if err := ValidateAppSpec(&badTypeSpec); err == nil {
+		t.Fatalf("expected ValidateAppSpec to reject invalid sort_by.type")
+	}
+}
+
+func TestUpsertEntityAutoGeneratesIDAndDeleteAppEntityRBAC(t *testing.T) {
+	ctx := context.Background()
+	forEachDriver(t, func(t *testing.T, k *Kernel) {
+		_, err := k.CreateRoom(ctx, domain.Room{
+			WorkspaceID: "ws_default",
+			RoomID:      "room_del_ent",
+			Name:        "Entity Delete Room",
+			Members: []domain.RoomMember{
+				{ID: "u_admin", Name: "Admin", Kind: domain.ActorHuman, IsAdmin: true},
+				{ID: "u_creator", Name: "Creator", Kind: domain.ActorHuman},
+				{ID: "u_other", Name: "Other", Kind: domain.ActorHuman},
+				{ID: "bot_auth", Name: "AuthBot", Kind: domain.ActorBot, OwnerUserID: "u_admin", AppCapability: domain.AppCapWriteOnly},
+				{ID: "bot_unauth", Name: "UnauthBot", Kind: domain.ActorBot, OwnerUserID: "u_admin", AppCapability: domain.AppCapWriteOnly},
+			},
+		})
+		if err != nil {
+			t.Fatalf("CreateRoom: %v", err)
+		}
+
+		// App 1: default RBAC.Delete (empty -> ["creator", "room_admin"])
+		defaultSpec := domain.AppSpec{
+			Runtime:              domain.AppRuntimeDeclarative,
+			AppID:                "app_default_del",
+			Name:                 "Default Delete App",
+			Version:              1,
+			Fields:               []domain.AppField{{Key: "title", Label: "Title", Type: "string"}},
+			FSM:                  domain.AppFSM{Initial: "open", States: []string{"open", "done"}},
+			AuthorizedWriterBots: []string{"bot_auth"},
+		}
+		if _, err := k.InstallApp(ctx, "ws_default", "room_del_ent", "u_admin", domain.ActorHuman, defaultSpec); err != nil {
+			t.Fatalf("InstallApp default: %v", err)
+		}
+
+		// App 2: explicit RBAC.Delete including authorized_bot
+		botDelSpec := domain.AppSpec{
+			Runtime:              domain.AppRuntimeDeclarative,
+			AppID:                "app_bot_del",
+			Name:                 "Bot Delete App",
+			Version:              1,
+			Fields:               []domain.AppField{{Key: "title", Label: "Title", Type: "string"}},
+			FSM:                  domain.AppFSM{Initial: "open", States: []string{"open", "done"}},
+			RBAC:                 domain.AppRBAC{Delete: []string{"creator", "room_admin", "authorized_bot"}},
+			AuthorizedWriterBots: []string{"bot_auth"},
+		}
+		if _, err := k.InstallApp(ctx, "ws_default", "room_del_ent", "u_admin", domain.ActorHuman, botDelSpec); err != nil {
+			t.Fatalf("InstallApp botDel: %v", err)
+		}
+
+		// 1. Upsert with empty and whitespace entity_id auto-generates non-empty "ent_..." IDs
+		_, ent1, _, err := k.UpsertAppEntity(ctx, UpsertEntityInput{
+			WorkspaceID: "ws_default",
+			RoomID:      "room_del_ent",
+			AppID:       "app_default_del",
+			ActorID:     "u_creator",
+			ActorKind:   domain.ActorHuman,
+			Entity:      domain.AppEntity{EntityID: "", Fields: map[string]any{"title": "item-1"}},
+		})
+		if err != nil {
+			t.Fatalf("UpsertAppEntity empty id: %v", err)
+		}
+		if !strings.HasPrefix(ent1.EntityID, "ent_") || len(ent1.EntityID) < 8 {
+			t.Fatalf("expected auto-generated ent_... ID, got %q", ent1.EntityID)
+		}
+
+		_, ent2, _, err := k.UpsertAppEntity(ctx, UpsertEntityInput{
+			WorkspaceID: "ws_default",
+			RoomID:      "room_del_ent",
+			AppID:       "app_default_del",
+			ActorID:     "u_creator",
+			ActorKind:   domain.ActorHuman,
+			Entity:      domain.AppEntity{EntityID: "   ", Fields: map[string]any{"title": "item-2"}},
+		})
+		if err != nil {
+			t.Fatalf("UpsertAppEntity whitespace id: %v", err)
+		}
+		if !strings.HasPrefix(ent2.EntityID, "ent_") || ent2.EntityID == ent1.EntityID {
+			t.Fatalf("expected unique auto-generated ent_... ID, got %q (ent1=%q)", ent2.EntityID, ent1.EntityID)
+		}
+
+		_, entBot, _, err := k.UpsertAppEntity(ctx, UpsertEntityInput{
+			WorkspaceID: "ws_default",
+			RoomID:      "room_del_ent",
+			AppID:       "app_bot_del",
+			ActorID:     "u_creator",
+			ActorKind:   domain.ActorHuman,
+			Entity:      domain.AppEntity{EntityID: "", Fields: map[string]any{"title": "bot-deletable"}},
+		})
+		if err != nil {
+			t.Fatalf("UpsertAppEntity botDel: %v", err)
+		}
+
+		roomBefore, ok, err := k.GetRoom(ctx, "ws_default", "room_del_ent")
+		if err != nil || !ok {
+			t.Fatalf("GetRoom before delete: ok=%v err=%v", ok, err)
+		}
+		seqBefore := roomBefore.LastSeq
+
+		// Subscribe to verify real-time broadcast
+		subCh := make(chan domain.RoomEvent, 8)
+		unsub, err := k.Drivers().Broker.Subscribe(ctx, ports.StreamRoomEvents, "test-delete-entity", func(_ context.Context, _ string, payload []byte) {
+			var ev domain.RoomEvent
+			if err := json.Unmarshal(payload, &ev); err == nil && ev.RoomID == "room_del_ent" {
+				subCh <- ev
+			}
+		})
+		if err != nil {
+			t.Fatalf("Broker.Subscribe: %v", err)
+		}
+		defer func() { _ = unsub() }()
+
+		// 2. Unauthorized member and unauthorized bot rejected with ErrForbiddenTransition
+		if _, err := k.DeleteAppEntity(ctx, "ws_default", "room_del_ent", "app_default_del", ent1.EntityID, "u_other", domain.ActorHuman); !errors.Is(err, domain.ErrForbiddenTransition) {
+			t.Fatalf("expected ErrForbiddenTransition for u_other, got %v", err)
+		}
+		if _, err := k.DeleteAppEntity(ctx, "ws_default", "room_del_ent", "app_default_del", ent1.EntityID, "bot_auth", domain.ActorBot); !errors.Is(err, domain.ErrForbiddenTransition) {
+			t.Fatalf("expected ErrForbiddenTransition for bot_auth on default RBAC, got %v", err)
+		}
+		if _, err := k.DeleteAppEntity(ctx, "ws_default", "room_del_ent", "app_bot_del", entBot.EntityID, "bot_unauth", domain.ActorBot); !errors.Is(err, domain.ErrForbiddenTransition) {
+			t.Fatalf("expected ErrForbiddenTransition for bot_unauth, got %v", err)
+		}
+
+		// 3. Creator deletes ent1 -> succeeds, Seq=0, deleted=true, state_only=true, room.LastSeq unchanged
+		delEv, err := k.DeleteAppEntity(ctx, "ws_default", "room_del_ent", "app_default_del", ent1.EntityID, "u_creator", domain.ActorHuman)
+		if err != nil {
+			t.Fatalf("DeleteAppEntity by creator: %v", err)
+		}
+		if delEv.Seq != 0 || delEv.Kind != domain.EventAppStatePatched || delEv.Payload["deleted"] != true || delEv.Payload["state_only"] != true || delEv.Payload["entity_id"] != ent1.EntityID {
+			t.Fatalf("unexpected delete event: %+v", delEv)
+		}
+		deadline := time.After(2 * time.Second)
+		gotDeleteBroadcast := false
+		for !gotDeleteBroadcast {
+			select {
+			case bEv := <-subCh:
+				if bEv.Seq == 0 && bEv.Kind == domain.EventAppStatePatched && bEv.Payload["entity_id"] == ent1.EntityID {
+					if bEv.Payload["deleted"] != true || bEv.Payload["state_only"] != true {
+						t.Fatalf("unexpected broadcast delete payload: %+v", bEv)
+					}
+					gotDeleteBroadcast = true
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for delete broadcast event")
+			}
+		}
+
+		// 4. Admin deletes ent2 -> succeeds
+		if _, err := k.DeleteAppEntity(ctx, "ws_default", "room_del_ent", "app_default_del", ent2.EntityID, "u_admin", domain.ActorHuman); err != nil {
+			t.Fatalf("DeleteAppEntity by admin: %v", err)
+		}
+
+		// 5. Authorized bot deletes entBot -> succeeds
+		if _, err := k.DeleteAppEntity(ctx, "ws_default", "room_del_ent", "app_bot_del", entBot.EntityID, "bot_auth", domain.ActorBot); err != nil {
+			t.Fatalf("DeleteAppEntity by authorized_bot: %v", err)
+		}
+
+		// 6. Deleting missing entity returns ErrEntityNotFound
+		if _, err := k.DeleteAppEntity(ctx, "ws_default", "room_del_ent", "app_default_del", ent1.EntityID, "u_admin", domain.ActorHuman); !errors.Is(err, domain.ErrEntityNotFound) {
+			t.Fatalf("expected ErrEntityNotFound on repeat delete, got %v", err)
+		}
+
+		// 7. Verify entities removed and room.LastSeq unchanged
+		_, remDefault, err := k.GetAppEntities(ctx, "ws_default", "room_del_ent", "app_default_del", "u_admin")
+		if err != nil || len(remDefault) != 0 {
+			t.Fatalf("expected 0 remaining default entities, got %d (err=%v)", len(remDefault), err)
+		}
+		_, remBot, err := k.GetAppEntities(ctx, "ws_default", "room_del_ent", "app_bot_del", "u_admin")
+		if err != nil || len(remBot) != 0 {
+			t.Fatalf("expected 0 remaining bot entities, got %d (err=%v)", len(remBot), err)
+		}
+		roomAfter, _, err := k.GetRoom(ctx, "ws_default", "room_del_ent")
+		if err != nil {
+			t.Fatalf("GetRoom after delete: %v", err)
+		}
+		if roomAfter.LastSeq != seqBefore {
+			t.Fatalf("expected room.LastSeq unchanged (%d), got %d", seqBefore, roomAfter.LastSeq)
+		}
+	})
+}
+
+func TestInlineA2UIMessageLifecycleActionAndPatch(t *testing.T) {
+	ctx := context.Background()
+	validTemplate := map[string]any{
+		"type": "Column",
+		"gap":  8,
+		"children": []any{
+			map[string]any{"type": "Text", "value": "{{data.headline}}", "weight": "semibold"},
+			map[string]any{
+				"type": "Row",
+				"gap":  6,
+				"children": []any{
+					map[string]any{"type": "Badge", "value": "{{data.status}}"},
+					map[string]any{"type": "Progress", "value": "{{data.count}}", "max": 10},
+				},
+			},
+			map[string]any{
+				"type":  "Button",
+				"label": "Interact",
+				"action": map[string]any{
+					"type":      "bot_action",
+					"action_id": "select_item",
+					"payload":   map[string]any{"slot": "primary"},
+				},
+			},
+		},
+	}
+
+	forEachDriver(t, func(t *testing.T, k *Kernel) {
+		_, err := k.CreateRoom(ctx, domain.Room{
+			WorkspaceID: "ws_default",
+			RoomID:      "room_inline_a2ui",
+			Name:        "Inline A2UI Room",
+			Members: []domain.RoomMember{
+				{ID: "u_admin", Name: "Admin", Kind: domain.ActorHuman, IsAdmin: true},
+				{ID: "u_member", Name: "Member", Kind: domain.ActorHuman},
+				{ID: "bot_author", Name: "AuthorBot", Kind: domain.ActorBot, OwnerUserID: "u_admin", DeliveryScope: domain.ScopeMentionOnly},
+				{ID: "bot_other", Name: "OtherBot", Kind: domain.ActorBot, OwnerUserID: "u_member", DeliveryScope: domain.ScopeAllMessages},
+			},
+		})
+		if err != nil {
+			t.Fatalf("CreateRoom: %v", err)
+		}
+
+		// 1. Disallowed components and dangerous URLs must be rejected on PostChatMessage.
+		for _, badComp := range []string{"Script", "HttpFetch"} {
+			_, _, err := k.PostChatMessage(ctx, PostMessageInput{
+				WorkspaceID: "ws_default",
+				RoomID:      "room_inline_a2ui",
+				ActorID:     "bot_author",
+				ActorKind:   domain.ActorBot,
+				A2UI: map[string]any{
+					"template": map[string]any{
+						"type": "Column",
+						"children": []any{
+							map[string]any{"type": badComp, "value": "evil"},
+						},
+					},
+					"data": map[string]any{},
+				},
+			})
+			if err == nil {
+				t.Fatalf("expected PostChatMessage to reject disallowed component %q", badComp)
+			}
+		}
+
+		for _, badURL := range []string{"javascript:alert(1)", "data:text/html,hi", "file:///etc/passwd"} {
+			_, _, err := k.PostChatMessage(ctx, PostMessageInput{
+				WorkspaceID: "ws_default",
+				RoomID:      "room_inline_a2ui",
+				ActorID:     "bot_author",
+				ActorKind:   domain.ActorBot,
+				A2UI: map[string]any{
+					"template": map[string]any{
+						"type":  "ExternalLink",
+						"label": "Bad",
+						"url":   badURL,
+					},
+				},
+			})
+			if !errors.Is(err, domain.ErrInvalidExternalURL) {
+				t.Fatalf("expected ErrInvalidExternalURL for %q, got %v", badURL, err)
+			}
+		}
+
+		// Depth > 8 rejected.
+		deep := map[string]any{"type": "Text", "value": "leaf"}
+		for i := 0; i < 8; i++ {
+			deep = map[string]any{"type": "Column", "children": []any{deep}}
+		}
+		if _, _, err := k.PostChatMessage(ctx, PostMessageInput{
+			WorkspaceID: "ws_default",
+			RoomID:      "room_inline_a2ui",
+			ActorID:     "bot_author",
+			ActorKind:   domain.ActorBot,
+			A2UI:        map[string]any{"template": deep},
+		}); err == nil {
+			t.Fatalf("expected PostChatMessage to reject template depth > 8")
+		}
+
+		// 2. Post plain message (without a2ui) and valid inline a2ui message (with empty text & missing version).
+		plainEvs, _, err := k.PostChatMessage(ctx, PostMessageInput{
+			WorkspaceID: "ws_default",
+			RoomID:      "room_inline_a2ui",
+			ActorID:     "u_admin",
+			ActorKind:   domain.ActorHuman,
+			Text:        "plain text message",
+		})
+		if err != nil {
+			t.Fatalf("post plain msg: %v", err)
+		}
+		plainSeq := plainEvs[0].Seq
+
+		a2uiEvs, _, err := k.PostChatMessage(ctx, PostMessageInput{
+			WorkspaceID: "ws_default",
+			RoomID:      "room_inline_a2ui",
+			ActorID:     "bot_author",
+			ActorKind:   domain.ActorBot,
+			Text:        "",
+			A2UI: map[string]any{
+				"template": validTemplate,
+				"data":     map[string]any{"headline": "Interactive Card", "status": "open", "count": 1},
+			},
+		})
+		if err != nil {
+			t.Fatalf("post inline a2ui msg: %v", err)
+		}
+		msgEv := a2uiEvs[0]
+		msgSeq := msgEv.Seq
+		storedA2UI, ok := msgEv.Payload["a2ui"].(map[string]any)
+		if !ok {
+			t.Fatalf("expected payload.a2ui map on stored event, got %#v", msgEv.Payload["a2ui"])
+		}
+		if ver, ok := toInt64(storedA2UI["version"]); !ok || ver != 1 {
+			t.Fatalf("expected normalized version=1, got %#v", storedA2UI["version"])
+		}
+
+		roomBefore, _, err := k.GetRoom(ctx, "ws_default", "room_inline_a2ui")
+		if err != nil {
+			t.Fatalf("GetRoom before action/patch: %v", err)
+		}
+		seqBefore := roomBefore.LastSeq
+
+		// Subscribe to bot deliveries and room events.
+		type botDelivMsg struct {
+			botID string
+			raw   []byte
+		}
+		botCh := make(chan botDelivMsg, 8)
+		unsubBot, err := k.Drivers().Broker.Subscribe(ctx, ports.StreamBotDeliveries, "test-a2ui-action", func(_ context.Context, key string, payload []byte) {
+			botCh <- botDelivMsg{botID: key, raw: append([]byte(nil), payload...)}
+		})
+		if err != nil {
+			t.Fatalf("Subscribe StreamBotDeliveries: %v", err)
+		}
+		defer func() { _ = unsubBot() }()
+
+		roomEvCh := make(chan domain.RoomEvent, 8)
+		unsubRoom, err := k.Drivers().Broker.Subscribe(ctx, ports.StreamRoomEvents, "test-a2ui-patch", func(_ context.Context, _ string, payload []byte) {
+			var ev domain.RoomEvent
+			if err := json.Unmarshal(payload, &ev); err == nil && ev.RoomID == "room_inline_a2ui" {
+				roomEvCh <- ev
+			}
+		})
+		if err != nil {
+			t.Fatalf("Subscribe StreamRoomEvents: %v", err)
+		}
+		defer func() { _ = unsubRoom() }()
+
+		// 3. Action validation errors.
+		if _, _, err := k.TriggerMessageA2UIAction(ctx, TriggerMessageA2UIActionInput{
+			WorkspaceID: "ws_default", RoomID: "room_inline_a2ui", TargetSeq: msgSeq,
+			ActorID: "u_outsider", ActorKind: domain.ActorHuman, Action: "select_item",
+		}); !errors.Is(err, domain.ErrNotRoomMember) {
+			t.Fatalf("expected ErrNotRoomMember for outsider action, got %v", err)
+		}
+		if _, _, err := k.TriggerMessageA2UIAction(ctx, TriggerMessageA2UIActionInput{
+			WorkspaceID: "ws_default", RoomID: "room_inline_a2ui", TargetSeq: plainSeq,
+			ActorID: "u_member", ActorKind: domain.ActorHuman, Action: "select_item",
+		}); err == nil {
+			t.Fatalf("expected error for action on non-a2ui message")
+		}
+		if _, _, err := k.TriggerMessageA2UIAction(ctx, TriggerMessageA2UIActionInput{
+			WorkspaceID: "ws_default", RoomID: "room_inline_a2ui", TargetSeq: msgSeq,
+			ActorID: "u_member", ActorKind: domain.ActorHuman, Action: "   ",
+		}); err == nil {
+			t.Fatalf("expected error for empty action")
+		}
+		if _, _, err := k.TriggerMessageA2UIAction(ctx, TriggerMessageA2UIActionInput{
+			WorkspaceID: "ws_default", RoomID: "room_inline_a2ui", TargetSeq: msgSeq,
+			ActorID: "u_member", ActorKind: domain.ActorHuman, Action: strings.Repeat("a", 65),
+		}); err == nil {
+			t.Fatalf("expected error for action > 64 chars")
+		}
+
+		// 4. Valid user action dispatches directly to authoring Bot with 0 LastSeq growth.
+		actionEv, dispatched, err := k.TriggerMessageA2UIAction(ctx, TriggerMessageA2UIActionInput{
+			WorkspaceID: "ws_default",
+			RoomID:      "room_inline_a2ui",
+			TargetSeq:   msgSeq,
+			ActorID:     "u_member",
+			ActorKind:   domain.ActorHuman,
+			Action:      "select_item",
+			Payload:     map[string]any{"slot": "primary"},
+		})
+		if err != nil || !dispatched {
+			t.Fatalf("TriggerMessageA2UIAction failed: dispatched=%v err=%v", dispatched, err)
+		}
+		if actionEv.Seq != 0 || actionEv.Kind != domain.EventA2UIMessageAction ||
+			actionEv.ActorID != "u_member" || actionEv.ActorName != "Member" ||
+			actionEv.Payload["actor_id"] != "u_member" || actionEv.Payload["actor_name"] != "Member" ||
+			actionEv.Payload["target_bot_id"] != "bot_author" || actionEv.Payload["action"] != "select_item" {
+			t.Fatalf("unexpected action event: %+v", actionEv)
+		}
+		if v, ok := toInt64(actionEv.Payload["a2ui_version"]); !ok || v != 1 {
+			t.Fatalf("expected a2ui_version=1 on action event, got %#v", actionEv.Payload["a2ui_version"])
+		}
+
+		actionDeadline := time.After(2 * time.Second)
+		gotActionDeliv := false
+		for !gotActionDeliv {
+			select {
+			case d := <-botCh:
+				var env struct {
+					FrameType   string             `json:"frame_type"`
+					IsMentioned bool               `json:"is_mentioned"`
+					Payload     domain.BotDelivery `json:"payload"`
+				}
+				if err := json.Unmarshal(d.raw, &env); err != nil {
+					t.Fatalf("unmarshal bot delivery: %v", err)
+				}
+				if env.Payload.Event.Kind != domain.EventA2UIMessageAction {
+					// Ignore async chat.message deliveries from earlier PostChatMessage to ScopeAllMessages bots.
+					continue
+				}
+				if d.botID != "bot_author" {
+					t.Fatalf("expected a2ui.message_action delivery only to bot_author, got %q", d.botID)
+				}
+				if env.FrameType != "delivery" || !env.IsMentioned || !env.Payload.IsMentioned || env.Payload.IsOwner {
+					t.Fatalf("unexpected bot delivery envelope: %+v", env)
+				}
+				if env.Payload.Event.Seq != 0 ||
+					env.Payload.Event.ActorID != "u_member" || env.Payload.Event.ActorName != "Member" {
+					t.Fatalf("unexpected bot delivery event: %+v", env.Payload.Event)
+				}
+				gotActionDeliv = true
+			case <-actionDeadline:
+				t.Fatalf("timed out waiting for BotDelivery of a2ui.message_action")
+			}
+		}
+
+		roomAfterAction, _, _ := k.GetRoom(ctx, "ws_default", "room_inline_a2ui")
+		if roomAfterAction.LastSeq != seqBefore {
+			t.Fatalf("expected 0 LastSeq growth after action (%d), got %d", seqBefore, roomAfterAction.LastSeq)
+		}
+
+		// 5. PatchMessageA2UIData authorization & CAS enforcement.
+		if _, _, err := k.PatchMessageA2UIData(ctx, PatchMessageA2UIInput{
+			WorkspaceID: "ws_default", RoomID: "room_inline_a2ui", TargetSeq: msgSeq,
+			ActorID: "u_member", ActorKind: domain.ActorHuman, Data: map[string]any{"count": 99},
+		}); !errors.Is(err, domain.ErrForbiddenEdit) {
+			t.Fatalf("expected ErrForbiddenEdit for non-author member patch, got %v", err)
+		}
+		if _, _, err := k.PatchMessageA2UIData(ctx, PatchMessageA2UIInput{
+			WorkspaceID: "ws_default", RoomID: "room_inline_a2ui", TargetSeq: msgSeq,
+			ActorID: "bot_other", ActorKind: domain.ActorBot, Data: map[string]any{"count": 99},
+		}); !errors.Is(err, domain.ErrForbiddenEdit) {
+			t.Fatalf("expected ErrForbiddenEdit for non-author bot patch, got %v", err)
+		}
+		wrongVer := int64(7)
+		if _, _, err := k.PatchMessageA2UIData(ctx, PatchMessageA2UIInput{
+			WorkspaceID: "ws_default", RoomID: "room_inline_a2ui", TargetSeq: msgSeq,
+			ActorID: "bot_author", ActorKind: domain.ActorBot, ExpectedVersion: &wrongVer,
+			Data: map[string]any{"count": 2},
+		}); !errors.Is(err, domain.ErrVersionConflict) {
+			t.Fatalf("expected ErrVersionConflict for mismatched expected_version, got %v", err)
+		}
+		if _, _, err := k.PatchMessageA2UIData(ctx, PatchMessageA2UIInput{
+			WorkspaceID: "ws_default", RoomID: "room_inline_a2ui", TargetSeq: msgSeq,
+			ActorID: "bot_author", ActorKind: domain.ActorBot,
+			Template: map[string]any{"type": "Script", "value": "alert(1)"},
+		}); err == nil {
+			t.Fatalf("expected error for invalid replacement template")
+		}
+
+		// 6. Authoring Bot patches data with matching expected_version=1 -> version=2, broadcasts Seq=0 state_only=true, persists in SyncRoom, 0 LastSeq growth.
+		exp1 := int64(1)
+		patchEv, updatedA2UI, err := k.PatchMessageA2UIData(ctx, PatchMessageA2UIInput{
+			WorkspaceID:     "ws_default",
+			RoomID:          "room_inline_a2ui",
+			TargetSeq:       msgSeq,
+			ActorID:         "bot_author",
+			ActorKind:       domain.ActorBot,
+			ExpectedVersion: &exp1,
+			Data:            map[string]any{"headline": "Interactive Card", "status": "updated", "count": 4},
+		})
+		if err != nil {
+			t.Fatalf("PatchMessageA2UIData by author failed: %v", err)
+		}
+		if patchEv.Seq != 0 || patchEv.Kind != domain.EventA2UIMessagePatched || patchEv.Payload["state_only"] != true {
+			t.Fatalf("unexpected patch event: %+v", patchEv)
+		}
+		if v, ok := toInt64(updatedA2UI["version"]); !ok || v != 2 {
+			t.Fatalf("expected updated version=2, got %#v", updatedA2UI["version"])
+		}
+
+		deadline := time.After(2 * time.Second)
+		gotPatchBroadcast := false
+		for !gotPatchBroadcast {
+			select {
+			case ev := <-roomEvCh:
+				if ev.Kind == domain.EventA2UIMessagePatched {
+					if ev.Seq != 0 || ev.Payload["state_only"] != true {
+						t.Fatalf("unexpected broadcast patch event: %+v", ev)
+					}
+					if ts, ok := toInt64(ev.Payload["target_seq"]); !ok || ts != msgSeq {
+						t.Fatalf("unexpected target_seq in broadcast: %+v", ev.Payload)
+					}
+					gotPatchBroadcast = true
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for a2ui.message_patched broadcast")
+			}
+		}
+
+		// SyncRoom overlays latest a2ui.data & version=2 and keeps LastSeq unchanged.
+		syncResp, err := k.SyncRoom(ctx, "ws_default", "room_inline_a2ui", "u_member", domain.ActorHuman, 0)
+		if err != nil {
+			t.Fatalf("SyncRoom after patch: %v", err)
+		}
+		if syncResp.Room.LastSeq != seqBefore {
+			t.Fatalf("expected LastSeq unchanged (%d), got %d", seqBefore, syncResp.Room.LastSeq)
+		}
+		var syncedMsg *domain.RoomEvent
+		for i := range syncResp.Events {
+			if syncResp.Events[i].Seq == msgSeq {
+				syncedMsg = &syncResp.Events[i]
+				break
+			}
+		}
+		if syncedMsg == nil {
+			t.Fatalf("missing msgSeq=%d in SyncRoom", msgSeq)
+		}
+		syncedA2UI, _ := syncedMsg.Payload["a2ui"].(map[string]any)
+		syncedData, _ := syncedA2UI["data"].(map[string]any)
+		if v, ok := toInt64(syncedA2UI["version"]); !ok || v != 2 || syncedData["status"] != "updated" {
+			t.Fatalf("expected SyncRoom overlaid a2ui v2/updated, got %#v", syncedA2UI)
+		}
+		if cnt, ok := toInt64(syncedData["count"]); !ok || cnt != 4 {
+			t.Fatalf("expected SyncRoom overlaid count=4, got %#v", syncedData["count"])
+		}
+
+		// Subsequent action reports a2ui_version=2.
+		actionEv2, _, err := k.TriggerMessageA2UIAction(ctx, TriggerMessageA2UIActionInput{
+			WorkspaceID: "ws_default", RoomID: "room_inline_a2ui", TargetSeq: msgSeq,
+			ActorID: "u_admin", ActorKind: domain.ActorHuman, Action: "confirm",
+		})
+		if err != nil {
+			t.Fatalf("second action failed: %v", err)
+		}
+		if v, ok := toInt64(actionEv2.Payload["a2ui_version"]); !ok || v != 2 {
+			t.Fatalf("expected a2ui_version=2 after patch, got %#v", actionEv2.Payload["a2ui_version"])
+		}
+
+		// 7. Room admin can also patch data + template with expected_version=2 -> version=3.
+		exp2 := int64(2)
+		newTemplate := map[string]any{
+			"type":  "Text",
+			"value": "{{data.summary}}",
+		}
+		_, updatedV3, err := k.PatchMessageA2UIData(ctx, PatchMessageA2UIInput{
+			WorkspaceID:     "ws_default",
+			RoomID:          "room_inline_a2ui",
+			TargetSeq:       msgSeq,
+			ActorID:         "u_admin",
+			ActorKind:       domain.ActorHuman,
+			ExpectedVersion: &exp2,
+			Data:            map[string]any{"summary": "settled by admin"},
+			Template:        newTemplate,
+		})
+		if err != nil {
+			t.Fatalf("PatchMessageA2UIData by admin failed: %v", err)
+		}
+		if v, ok := toInt64(updatedV3["version"]); !ok || v != 3 {
+			t.Fatalf("expected version=3, got %#v", updatedV3["version"])
+		}
+		roomAfterAdminPatch, _, _ := k.GetRoom(ctx, "ws_default", "room_inline_a2ui")
+		if roomAfterAdminPatch.LastSeq != seqBefore {
+			t.Fatalf("expected LastSeq still %d, got %d", seqBefore, roomAfterAdminPatch.LastSeq)
+		}
+		if roomAfterAdminPatch.MessageA2UI != nil {
+			t.Fatalf("expected outbound GetRoom to strip MessageA2UI, got %#v", roomAfterAdminPatch.MessageA2UI)
+		}
+		// Verify outbound SyncRoom / MeSync / ListUserRoomsWithUnread / ListRooms strip Room.MessageA2UI.
+		if syncAfterPatch, err := k.SyncRoom(ctx, "ws_default", "room_inline_a2ui", "u_member", domain.ActorHuman, 0); err != nil {
+			t.Fatalf("SyncRoom after admin patch: %v", err)
+		} else if syncAfterPatch.Room.MessageA2UI != nil {
+			t.Fatalf("expected SyncRoom Room.MessageA2UI to be nil, got %#v", syncAfterPatch.Room.MessageA2UI)
+		}
+		if meSyncResp, err := k.MeSync(ctx, "ws_default", "u_member", 0, 50); err != nil {
+			t.Fatalf("MeSync: %v", err)
+		} else {
+			for _, rs := range meSyncResp.Rooms {
+				if rs.Room.MessageA2UI != nil {
+					t.Fatalf("expected MeSync Room.MessageA2UI to be nil, got %#v", rs.Room.MessageA2UI)
+				}
+			}
+		}
+		if userRooms, err := k.ListUserRoomsWithUnread(ctx, "ws_default", "bot_other"); err != nil {
+			t.Fatalf("ListUserRoomsWithUnread: %v", err)
+		} else {
+			for _, rs := range userRooms {
+				if rs.Room.MessageA2UI != nil {
+					t.Fatalf("expected ListUserRoomsWithUnread Room.MessageA2UI to be nil for mention_only bot, got %#v", rs.Room.MessageA2UI)
+				}
+			}
+		}
+		// Verify underlying store holds the overlay prior to recall.
+		rawBeforeRecall, ok, err := k.drivers.Store.GetRoom(ctx, "ws_default", "room_inline_a2ui")
+		if err != nil || !ok || rawBeforeRecall.MessageA2UI[msgSeq] == nil {
+			t.Fatalf("expected stored room to contain MessageA2UI[%d] before recall, got ok=%v err=%v map=%#v", msgSeq, ok, err, rawBeforeRecall.MessageA2UI)
+		}
+
+		// PatchMessageA2UIData must also reject Repeat.template bypass and tightened URL bypass.
+		exp3 := int64(3)
+		if _, _, err := k.PatchMessageA2UIData(ctx, PatchMessageA2UIInput{
+			WorkspaceID: "ws_default", RoomID: "room_inline_a2ui", TargetSeq: msgSeq,
+			ActorID: "bot_author", ActorKind: domain.ActorBot, ExpectedVersion: &exp3,
+			Template: map[string]any{
+				"type":     "Repeat",
+				"each":     "$.items",
+				"template": map[string]any{"type": "Script", "value": "evil"},
+			},
+		}); err == nil {
+			t.Fatalf("expected PatchMessageA2UIData to reject disallowed component under Repeat.template")
+		}
+		if _, _, err := k.PatchMessageA2UIData(ctx, PatchMessageA2UIInput{
+			WorkspaceID: "ws_default", RoomID: "room_inline_a2ui", TargetSeq: msgSeq,
+			ActorID: "bot_author", ActorKind: domain.ActorBot, ExpectedVersion: &exp3,
+			Template: map[string]any{
+				"type": "Repeat",
+				"each": "$.items",
+				"template": map[string]any{
+					"type":  "ExternalLink",
+					"label": "Bypass",
+					"url":   "{{$.a}}javascript:alert(1){{$.b}}",
+				},
+			},
+		}); !errors.Is(err, domain.ErrInvalidExternalURL) {
+			t.Fatalf("expected ErrInvalidExternalURL on PatchMessageA2UIData Repeat.template URL bypass, got %v", err)
+		}
+
+		// Post and patch a second A2UI card to ensure recalling msgSeq only deletes msgSeq's overlay.
+		secondEvs, _, err := k.PostChatMessage(ctx, PostMessageInput{
+			WorkspaceID: "ws_default",
+			RoomID:      "room_inline_a2ui",
+			ActorID:     "bot_author",
+			ActorKind:   domain.ActorBot,
+			A2UI: map[string]any{
+				"template": map[string]any{"type": "Text", "value": "{{$.note}}"},
+				"data":     map[string]any{"note": "keep-me-v1"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("post second a2ui msg: %v", err)
+		}
+		secondSeq := secondEvs[0].Seq
+		if _, _, err := k.PatchMessageA2UIData(ctx, PatchMessageA2UIInput{
+			WorkspaceID: "ws_default", RoomID: "room_inline_a2ui", TargetSeq: secondSeq,
+			ActorID: "bot_author", ActorKind: domain.ActorBot,
+			Data: map[string]any{"note": "keep-me-v2"},
+		}); err != nil {
+			t.Fatalf("patch second a2ui msg: %v", err)
+		}
+
+		// 8. Recalling msgSeq deletes r.MessageA2UI[msgSeq] from store, strips a2ui from SyncRoom,
+		// preserves other messages' overlays, and rejects further actions/patches.
+		if _, _, err := k.RecallMessage(ctx, RecallMessageInput{
+			WorkspaceID: "ws_default", RoomID: "room_inline_a2ui", TargetSeq: msgSeq,
+			ActorID: "u_admin", ActorKind: domain.ActorHuman,
+		}); err != nil {
+			t.Fatalf("RecallMessage: %v", err)
+		}
+		rawAfterRecall, ok, err := k.drivers.Store.GetRoom(ctx, "ws_default", "room_inline_a2ui")
+		if err != nil || !ok {
+			t.Fatalf("Store.GetRoom after recall: ok=%v err=%v", ok, err)
+		}
+		if _, leaked := rawAfterRecall.MessageA2UI[msgSeq]; leaked {
+			t.Fatalf("expected RecallMessage to delete stored MessageA2UI[%d], still present: %#v", msgSeq, rawAfterRecall.MessageA2UI[msgSeq])
+		}
+		if rawAfterRecall.MessageA2UI[secondSeq] == nil {
+			t.Fatalf("expected RecallMessage on seq=%d to preserve MessageA2UI[%d]", msgSeq, secondSeq)
+		}
+		// Recalling the second card too empties MessageA2UI to nil.
+		if _, _, err := k.RecallMessage(ctx, RecallMessageInput{
+			WorkspaceID: "ws_default", RoomID: "room_inline_a2ui", TargetSeq: secondSeq,
+			ActorID: "u_admin", ActorKind: domain.ActorHuman,
+		}); err != nil {
+			t.Fatalf("RecallMessage secondSeq: %v", err)
+		}
+		rawAfterSecondRecall, _, _ := k.drivers.Store.GetRoom(ctx, "ws_default", "room_inline_a2ui")
+		if len(rawAfterSecondRecall.MessageA2UI) != 0 {
+			t.Fatalf("expected stored MessageA2UI to be empty after recalling all A2UI messages, got %#v", rawAfterSecondRecall.MessageA2UI)
+		}
+		syncRecalled, err := k.SyncRoom(ctx, "ws_default", "room_inline_a2ui", "u_member", domain.ActorHuman, 0)
+		if err != nil {
+			t.Fatalf("SyncRoom after recall: %v", err)
+		}
+		if syncRecalled.Room.MessageA2UI != nil {
+			t.Fatalf("expected SyncRoom Room.MessageA2UI to be nil after recall, got %#v", syncRecalled.Room.MessageA2UI)
+		}
+		for _, ev := range syncRecalled.Events {
+			if ev.Seq == msgSeq {
+				if _, hasA2UI := ev.Payload["a2ui"]; hasA2UI {
+					t.Fatalf("expected recalled message to omit a2ui payload, got %#v", ev.Payload)
+				}
+			}
+		}
+		if _, _, err := k.TriggerMessageA2UIAction(ctx, TriggerMessageA2UIActionInput{
+			WorkspaceID: "ws_default", RoomID: "room_inline_a2ui", TargetSeq: msgSeq,
+			ActorID: "u_member", ActorKind: domain.ActorHuman, Action: "select_item",
+		}); !errors.Is(err, domain.ErrAlreadyRecalled) {
+			t.Fatalf("expected ErrAlreadyRecalled on action after recall, got %v", err)
+		}
+		if _, _, err := k.PatchMessageA2UIData(ctx, PatchMessageA2UIInput{
+			WorkspaceID: "ws_default", RoomID: "room_inline_a2ui", TargetSeq: msgSeq,
+			ActorID: "bot_author", ActorKind: domain.ActorBot, Data: map[string]any{"x": 1},
+		}); !errors.Is(err, domain.ErrAlreadyRecalled) {
+			t.Fatalf("expected ErrAlreadyRecalled on patch after recall, got %v", err)
+		}
+	})
+}
+
+func TestInlineA2UIPebblePersistenceAcrossReopen(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	openKernel := func() (*Kernel, *ports.Drivers) {
+		store, err := pebble.Open(dir)
+		if err != nil {
+			t.Fatalf("open pebble: %v", err)
+		}
+		drivers := &ports.Drivers{
+			Store:  store,
+			Cache:  memory.NewCache(),
+			Broker: memory.NewBroker(),
+		}
+		k, err := New(drivers, Config{MaxHopCount: 6})
+		if err != nil {
+			_ = drivers.Close()
+			t.Fatalf("new kernel: %v", err)
+		}
+		return k, drivers
+	}
+
+	k1, d1 := openKernel()
+	_, err := k1.CreateRoom(ctx, domain.Room{
+		WorkspaceID: "ws_default",
+		RoomID:      "room_a2ui_restart",
+		Name:        "Restart Room",
+		Members: []domain.RoomMember{
+			{ID: "u_admin", Name: "Admin", Kind: domain.ActorHuman, IsAdmin: true},
+			{ID: "bot_1", Name: "Bot1", Kind: domain.ActorBot, OwnerUserID: "u_admin"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateRoom: %v", err)
+	}
+	evs, _, err := k1.PostChatMessage(ctx, PostMessageInput{
+		WorkspaceID: "ws_default",
+		RoomID:      "room_a2ui_restart",
+		ActorID:     "bot_1",
+		ActorKind:   domain.ActorBot,
+		A2UI: map[string]any{
+			"template": map[string]any{"type": "Text", "value": "{{data.label}}"},
+			"data":     map[string]any{"label": "v1"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PostChatMessage: %v", err)
+	}
+	msgSeq := evs[0].Seq
+	exp1 := int64(1)
+	if _, _, err := k1.PatchMessageA2UIData(ctx, PatchMessageA2UIInput{
+		WorkspaceID:     "ws_default",
+		RoomID:          "room_a2ui_restart",
+		TargetSeq:       msgSeq,
+		ActorID:         "bot_1",
+		ActorKind:       domain.ActorBot,
+		ExpectedVersion: &exp1,
+		Data:            map[string]any{"label": "persisted-v2"},
+	}); err != nil {
+		t.Fatalf("PatchMessageA2UIData: %v", err)
+	}
+	_ = k1.Close()
+	_ = d1.Close()
+
+	// Reopen Pebble from the same directory and verify SyncRoom returns patched v2 state.
+	k2, d2 := openKernel()
+	defer func() {
+		_ = k2.Close()
+		_ = d2.Close()
+	}()
+	syncResp, err := k2.SyncRoom(ctx, "ws_default", "room_a2ui_restart", "u_admin", domain.ActorHuman, 0)
+	if err != nil {
+		t.Fatalf("SyncRoom after reopen: %v", err)
+	}
+	if syncResp.Room.LastSeq != msgSeq || len(syncResp.Events) != 1 {
+		t.Fatalf("unexpected reopened sync state: lastSeq=%d len=%d", syncResp.Room.LastSeq, len(syncResp.Events))
+	}
+	a2uiMap, _ := syncResp.Events[0].Payload["a2ui"].(map[string]any)
+	dataMap, _ := a2uiMap["data"].(map[string]any)
+	if v, ok := toInt64(a2uiMap["version"]); !ok || v != 2 || dataMap["label"] != "persisted-v2" {
+		t.Fatalf("expected persisted v2 a2ui after reopen, got %#v", a2uiMap)
+	}
+}
+
+func TestPinUnpinMessageLifecycleAndRecallAutoUnpin(t *testing.T) {
+	ctx := context.Background()
+	forEachDriver(t, func(t *testing.T, k *Kernel) {
+		_, err := k.CreateRoom(ctx, domain.Room{
+			WorkspaceID: "ws_default",
+			RoomID:      "room_pins",
+			Name:        "Pins Room",
+			Members: []domain.RoomMember{
+				{ID: "u_admin", Name: "Admin", Kind: domain.ActorHuman, IsAdmin: true},
+				{ID: "u_member", Name: "Member", Kind: domain.ActorHuman},
+				{ID: "bot_author", Name: "AuthorBot", Kind: domain.ActorBot, OwnerUserID: "u_admin", DeliveryScope: domain.ScopeMentionOnly},
+				{ID: "bot_other", Name: "OtherBot", Kind: domain.ActorBot, OwnerUserID: "u_member", DeliveryScope: domain.ScopeMentionOnly},
+			},
+		})
+		if err != nil {
+			t.Fatalf("CreateRoom: %v", err)
+		}
+
+		// Post 4 diverse messages: normal chat, inline A2UI card (empty text), playable_html attachment (empty text), empty fallback.
+		m1Evs, _, err := k.PostChatMessage(ctx, PostMessageInput{
+			WorkspaceID: "ws_default", RoomID: "room_pins",
+			ActorID: "u_member", ActorKind: domain.ActorHuman,
+			Text: "  重要通知：\n今晚 8 点发布  ",
+		})
+		if err != nil {
+			t.Fatalf("post m1: %v", err)
+		}
+		seq1 := m1Evs[0].Seq
+
+		m2Evs, _, err := k.PostChatMessage(ctx, PostMessageInput{
+			WorkspaceID: "ws_default", RoomID: "room_pins",
+			ActorID: "bot_author", ActorKind: domain.ActorBot,
+			Text: "",
+			A2UI: map[string]any{
+				"template": map[string]any{"type": "Text", "value": "{{$.title}}"},
+				"data":     map[string]any{"title": "本周值班表"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("post m2 a2ui: %v", err)
+		}
+		seq2 := m2Evs[0].Seq
+
+		m3Evs, _, err := k.PostChatMessage(ctx, PostMessageInput{
+			WorkspaceID: "ws_default", RoomID: "room_pins",
+			ActorID: "bot_author", ActorKind: domain.ActorBot,
+			Text: "",
+			ExtraPayload: map[string]any{
+				"attachment": map[string]any{
+					"media_kind": "playable_html",
+					"title":      "双人五子棋",
+					"filename":   "gomoku.html",
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("post m3 playable: %v", err)
+		}
+		seq3 := m3Evs[0].Seq
+
+		m4Evs, _, err := k.PostChatMessage(ctx, PostMessageInput{
+			WorkspaceID: "ws_default", RoomID: "room_pins",
+			ActorID: "u_admin", ActorKind: domain.ActorHuman,
+			Text: "",
+		})
+		if err != nil {
+			t.Fatalf("post m4 empty: %v", err)
+		}
+		seq4 := m4Evs[0].Seq
+
+		roomBefore, _, _ := k.GetRoom(ctx, "ws_default", "room_pins")
+		seqBefore := roomBefore.LastSeq
+
+		// Subscribe to StreamRoomEvents to verify Seq=0 state_only room.pins_updated broadcasts.
+		evCh := make(chan domain.RoomEvent, 32)
+		unsub, err := k.Drivers().Broker.Subscribe(ctx, ports.StreamRoomEvents, "test-pins", func(_ context.Context, _ string, payload []byte) {
+			var ev domain.RoomEvent
+			if err := json.Unmarshal(payload, &ev); err == nil && ev.RoomID == "room_pins" && ev.Kind == domain.EventRoomPinsUpdated {
+				evCh <- ev
+			}
+		})
+		if err != nil {
+			t.Fatalf("Subscribe: %v", err)
+		}
+		defer func() { _ = unsub() }()
+
+		waitPinEvent := func(wantLen int) domain.RoomEvent {
+			t.Helper()
+			deadline := time.After(2 * time.Second)
+			for {
+				select {
+				case ev := <-evCh:
+					if ev.Seq != 0 || ev.Payload["state_only"] != true {
+						t.Fatalf("expected Seq=0 state_only=true room.pins_updated, got %+v", ev)
+					}
+					rawPins, _ := ev.Payload["pinned_messages"].([]any)
+					if len(rawPins) == wantLen {
+						return ev
+					}
+				case <-deadline:
+					t.Fatalf("timed out waiting for room.pins_updated with len=%d", wantLen)
+				}
+			}
+		}
+
+		// 1. Authorization rejections.
+		if _, err := k.PinMessage(ctx, "ws_default", "room_pins", seq1, "", "u_outsider", domain.ActorHuman); !errors.Is(err, domain.ErrNotRoomMember) {
+			t.Fatalf("expected ErrNotRoomMember for outsider, got %v", err)
+		}
+		if _, err := k.PinMessage(ctx, "ws_default", "room_pins", seq1, "", "u_member", domain.ActorHuman); !errors.Is(err, domain.ErrForbiddenGroupAction) {
+			t.Fatalf("expected ErrForbiddenGroupAction for non-admin member pinning own message, got %v", err)
+		}
+		if _, err := k.PinMessage(ctx, "ws_default", "room_pins", seq1, "", "bot_other", domain.ActorBot); !errors.Is(err, domain.ErrForbiddenGroupAction) {
+			t.Fatalf("expected ErrForbiddenGroupAction for bot pinning another actor's message, got %v", err)
+		}
+		if _, err := k.PinMessage(ctx, "ws_default", "room_pins", seq2, "", "bot_other", domain.ActorBot); !errors.Is(err, domain.ErrForbiddenGroupAction) {
+			t.Fatalf("expected ErrForbiddenGroupAction for unrelated bot pinning bot_author's message, got %v", err)
+		}
+		if _, err := k.PinMessage(ctx, "ws_default", "room_pins", 9999, "", "u_admin", domain.ActorHuman); !errors.Is(err, domain.ErrEventNotFound) {
+			t.Fatalf("expected ErrEventNotFound for missing seq, got %v", err)
+		}
+
+		// 2. Admin pins seq1 with empty label -> cleaned from text.
+		pins, err := k.PinMessage(ctx, "ws_default", "room_pins", seq1, "", "u_admin", domain.ActorHuman)
+		if err != nil {
+			t.Fatalf("admin pin seq1: %v", err)
+		}
+		if len(pins) != 1 || pins[0].Seq != seq1 || pins[0].Label != "重要通知： 今晚 8 点发布" || pins[0].PinnedBy != "u_admin" || pins[0].PinnedByName != "Admin" {
+			t.Fatalf("unexpected pins after seq1: %+v", pins)
+		}
+		waitPinEvent(1)
+
+		// 3. Authoring Bot self-pins seq2 (A2UI) and seq3 (playable_html) -> labels derived from a2ui.data.title and attachment.title.
+		pins, err = k.PinMessage(ctx, "ws_default", "room_pins", seq2, "", "bot_author", domain.ActorBot)
+		if err != nil {
+			t.Fatalf("bot self-pin seq2: %v", err)
+		}
+		if len(pins) != 2 || pins[0].Seq != seq2 || pins[0].Label != "本周值班表" || pins[1].Seq != seq1 {
+			t.Fatalf("unexpected pins after seq2: %+v", pins)
+		}
+		waitPinEvent(2)
+
+		pins, err = k.PinMessage(ctx, "ws_default", "room_pins", seq3, "", "bot_author", domain.ActorBot)
+		if err != nil {
+			t.Fatalf("bot self-pin seq3: %v", err)
+		}
+		if len(pins) != 3 || pins[0].Seq != seq3 || pins[0].Label != "双人五子棋" {
+			t.Fatalf("unexpected pins after seq3: %+v", pins)
+		}
+		waitPinEvent(3)
+
+		// 4. Max-3 cap eviction: pinning seq4 evicts oldest seq1 and uses fallback label "消息 #<seq4>".
+		pins, err = k.PinMessage(ctx, "ws_default", "room_pins", seq4, "", "u_admin", domain.ActorHuman)
+		if err != nil {
+			t.Fatalf("admin pin seq4: %v", err)
+		}
+		if len(pins) != 3 || pins[0].Seq != seq4 || pins[0].Label != fmt.Sprintf("消息 #%d", seq4) || pins[1].Seq != seq3 || pins[2].Seq != seq2 {
+			t.Fatalf("expected [seq4, seq3, seq2] with seq1 evicted, got %+v", pins)
+		}
+		waitPinEvent(3)
+
+		// 5. Re-pinning existing seq2 with >60-rune custom label deduplicates, moves to front, and truncates to 60 runes.
+		longLabel := strings.Repeat("置顶测试", 20) // 80 runes
+		pins, err = k.PinMessage(ctx, "ws_default", "room_pins", seq2, longLabel, "bot_author", domain.ActorBot)
+		if err != nil {
+			t.Fatalf("bot re-pin seq2: %v", err)
+		}
+		if len(pins) != 3 || pins[0].Seq != seq2 || pins[1].Seq != seq4 || pins[2].Seq != seq3 {
+			t.Fatalf("expected deduplicated [seq2, seq4, seq3], got %+v", pins)
+		}
+		if utf8.RuneCountInString(pins[0].Label) != 60 {
+			t.Fatalf("expected label truncated to 60 runes, got %d (%q)", utf8.RuneCountInString(pins[0].Label), pins[0].Label)
+		}
+		waitPinEvent(3)
+
+		// 6. Verify 0 LastSeq growth and SyncRoom includes room.PinnedMessages.
+		syncResp, err := k.SyncRoom(ctx, "ws_default", "room_pins", "u_member", domain.ActorHuman, 0)
+		if err != nil {
+			t.Fatalf("SyncRoom: %v", err)
+		}
+		if syncResp.Room.LastSeq != seqBefore {
+			t.Fatalf("expected 0 LastSeq growth (%d), got %d", seqBefore, syncResp.Room.LastSeq)
+		}
+		if len(syncResp.Room.PinnedMessages) != 3 || syncResp.Room.PinnedMessages[0].Seq != seq2 {
+			t.Fatalf("expected SyncRoom.Room.PinnedMessages=[seq2,seq4,seq3], got %+v", syncResp.Room.PinnedMessages)
+		}
+
+		// 7. Unpin permissions: non-admin member & unrelated bot denied; authoring bot & admin allowed.
+		if _, err := k.UnpinMessage(ctx, "ws_default", "room_pins", seq2, "u_member", domain.ActorHuman); !errors.Is(err, domain.ErrForbiddenGroupAction) {
+			t.Fatalf("expected ErrForbiddenGroupAction for member unpin, got %v", err)
+		}
+		if _, err := k.UnpinMessage(ctx, "ws_default", "room_pins", seq2, "bot_other", domain.ActorBot); !errors.Is(err, domain.ErrForbiddenGroupAction) {
+			t.Fatalf("expected ErrForbiddenGroupAction for unrelated bot unpin, got %v", err)
+		}
+		pins, err = k.UnpinMessage(ctx, "ws_default", "room_pins", seq3, "bot_author", domain.ActorBot)
+		if err != nil {
+			t.Fatalf("bot_author unpin seq3: %v", err)
+		}
+		if len(pins) != 2 || pins[0].Seq != seq2 || pins[1].Seq != seq4 {
+			t.Fatalf("expected [seq2, seq4] after bot unpin seq3, got %+v", pins)
+		}
+		waitPinEvent(2)
+
+		// Admin unpins seq4 -> [seq2], still 0 LastSeq growth.
+		pins, err = k.UnpinMessage(ctx, "ws_default", "room_pins", seq4, "u_admin", domain.ActorHuman)
+		if err != nil {
+			t.Fatalf("admin unpin seq4: %v", err)
+		}
+		if len(pins) != 1 || pins[0].Seq != seq2 {
+			t.Fatalf("expected [seq2] after admin unpin seq4, got %+v", pins)
+		}
+		waitPinEvent(1)
+		roomAfterUnpin, _, _ := k.GetRoom(ctx, "ws_default", "room_pins")
+		if roomAfterUnpin.LastSeq != seqBefore {
+			t.Fatalf("expected 0 LastSeq growth after unpin (%d), got %d", seqBefore, roomAfterUnpin.LastSeq)
+		}
+
+		// 8. Recalling a pinned message (seq2) auto-unpins it, broadcasts room.pins_updated, and blocks re-pinning.
+		if _, _, err := k.RecallMessage(ctx, RecallMessageInput{
+			WorkspaceID: "ws_default", RoomID: "room_pins", TargetSeq: seq2,
+			ActorID: "u_admin", ActorKind: domain.ActorHuman,
+		}); err != nil {
+			t.Fatalf("RecallMessage seq2: %v", err)
+		}
+		waitPinEvent(0)
+		roomAfterRecall, _, _ := k.GetRoom(ctx, "ws_default", "room_pins")
+		if len(roomAfterRecall.PinnedMessages) != 0 {
+			t.Fatalf("expected pinned_messages empty after recall, got %+v", roomAfterRecall.PinnedMessages)
+		}
+		if _, err := k.PinMessage(ctx, "ws_default", "room_pins", seq2, "", "u_admin", domain.ActorHuman); !errors.Is(err, domain.ErrAlreadyRecalled) {
+			t.Fatalf("expected ErrAlreadyRecalled when pinning recalled seq2, got %v", err)
+		}
+	})
+}
+
+func TestExpiresAtMsTTL(t *testing.T) {
+	forEachDriver(t, func(t *testing.T, k *Kernel) {
+		ctx := context.Background()
+		_, err := k.CreateRoom(ctx, domain.Room{
+			WorkspaceID: "ws_default",
+			RoomID:      "room_ttl",
+			Name:        "TTL Room",
+			Members: []domain.RoomMember{
+				{ID: "u_admin", Name: "Admin", Kind: domain.ActorHuman, IsAdmin: true},
+				{ID: "u_member", Name: "Member", Kind: domain.ActorHuman},
+			},
+		})
+		if err != nil {
+			t.Fatalf("CreateRoom: %v", err)
+		}
+
+		// 1. PinnedMessage expires_at_ms
+		evs, _, err := k.PostChatMessage(ctx, PostMessageInput{
+			WorkspaceID: "ws_default", RoomID: "room_ttl",
+			ActorID: "u_admin", ActorKind: domain.ActorHuman, Text: "temp pin",
+		})
+		if err != nil {
+			t.Fatalf("PostChatMessage: %v", err)
+		}
+		seq1 := evs[0].Seq
+
+		// Reject past expires_at_ms
+		if _, err := k.PinMessage(ctx, "ws_default", "room_ttl", seq1, "past", "u_admin", domain.ActorHuman, time.Now().Add(-time.Second).UnixMilli()); err == nil {
+			t.Fatalf("expected error for past pin expires_at_ms")
+		}
+		// Short future expires_at_ms -> visible before expiry, filtered out after expiry
+		expPin := time.Now().Add(120 * time.Millisecond).UnixMilli()
+		pins, err := k.PinMessage(ctx, "ws_default", "room_ttl", seq1, "temp", "u_admin", domain.ActorHuman, expPin)
+		if err != nil || len(pins) != 1 || pins[0].ExpiresAtMs != expPin {
+			t.Fatalf("expected 1 pin with expires_at_ms=%d, got err=%v pins=%+v", expPin, err, pins)
+		}
+
+		// 2. AppEntity expires_at_ms
+		spec := domain.AppSpec{
+			Runtime: domain.AppRuntimeDeclarative,
+			AppID:   "ttl-board",
+			Name:    "TTL Board",
+			Version: 1,
+			Fields: []domain.AppField{
+				{Key: "title", Label: "Title", Type: "string", Required: true},
+			},
+			FSM:     domain.AppFSM{Initial: "open", States: []string{"open"}},
+			Surface: domain.AppSurface{Layout: "card_list", PrimaryTitleField: "title"},
+		}
+		if _, err := k.InstallApp(ctx, "ws_default", "room_ttl", "u_admin", domain.ActorHuman, spec); err != nil {
+			t.Fatalf("InstallApp: %v", err)
+		}
+		if _, _, _, err := k.UpsertAppEntity(ctx, UpsertEntityInput{
+			WorkspaceID: "ws_default", RoomID: "room_ttl", AppID: "ttl-board",
+			ActorID: "u_admin", ActorKind: domain.ActorHuman,
+			Entity: domain.AppEntity{
+				EntityID:    "ent_neg",
+				Status:      "open",
+				Fields:      map[string]any{"title": "neg"},
+				ExpiresAtMs: -1,
+			},
+		}); err == nil {
+			t.Fatalf("expected error for negative entity expires_at_ms")
+		}
+		expEnt := time.Now().Add(120 * time.Millisecond).UnixMilli()
+		if _, _, _, err := k.UpsertAppEntity(ctx, UpsertEntityInput{
+			WorkspaceID: "ws_default", RoomID: "room_ttl", AppID: "ttl-board",
+			ActorID: "u_admin", ActorKind: domain.ActorHuman,
+			Entity: domain.AppEntity{
+				EntityID:    "ent_exp",
+				Status:      "open",
+				Fields:      map[string]any{"title": "expiring"},
+				ExpiresAtMs: expEnt,
+			},
+		}); err != nil {
+			t.Fatalf("UpsertAppEntity expiring: %v", err)
+		}
+		if _, _, _, err := k.UpsertAppEntity(ctx, UpsertEntityInput{
+			WorkspaceID: "ws_default", RoomID: "room_ttl", AppID: "ttl-board",
+			ActorID: "u_admin", ActorKind: domain.ActorHuman,
+			Entity: domain.AppEntity{
+				EntityID: "ent_keep",
+				Status:   "open",
+				Fields:   map[string]any{"title": "permanent"},
+			},
+		}); err != nil {
+			t.Fatalf("UpsertAppEntity permanent: %v", err)
+		}
+		_, entsBefore, err := k.GetAppEntities(ctx, "ws_default", "room_ttl", "ttl-board", "u_admin")
+		if err != nil || len(entsBefore) != 2 {
+			t.Fatalf("expected 2 entities before expiry, got err=%v len=%d", err, len(entsBefore))
+		}
+
+		// 3. Inline A2UI message expires_at_ms
+		expA2UI := time.Now().Add(120 * time.Millisecond).UnixMilli()
+		a2uiEvs, _, err := k.PostChatMessage(ctx, PostMessageInput{
+			WorkspaceID: "ws_default", RoomID: "room_ttl",
+			ActorID: "u_admin", ActorKind: domain.ActorHuman, Text: "temp card",
+			A2UI: map[string]any{
+				"expires_at_ms": expA2UI,
+				"template": map[string]any{
+					"type": "Column",
+					"children": []any{
+						map[string]any{"type": "Text", "value": "Vote"},
+					},
+				},
+				"data": map[string]any{"count": 0},
+			},
+		})
+		if err != nil {
+			t.Fatalf("PostChatMessage inline a2ui: %v", err)
+		}
+		a2uiSeq := a2uiEvs[0].Seq
+
+		// Wait for all three 120ms TTLs to expire
+		time.Sleep(160 * time.Millisecond)
+
+		roomAfter, ok, err := k.GetRoom(ctx, "ws_default", "room_ttl")
+		if err != nil || !ok {
+			t.Fatalf("GetRoom after expiry: err=%v ok=%v", err, ok)
+		}
+		if len(roomAfter.PinnedMessages) != 0 {
+			t.Fatalf("expected expired pin filtered from GetRoom, got %+v", roomAfter.PinnedMessages)
+		}
+		if len(roomAfter.AppEntities["ttl-board"]) != 1 || roomAfter.AppEntities["ttl-board"][0].EntityID != "ent_keep" {
+			t.Fatalf("expected only ent_keep in GetRoom.AppEntities, got %+v", roomAfter.AppEntities["ttl-board"])
+		}
+		_, entsAfter, err := k.GetAppEntities(ctx, "ws_default", "room_ttl", "ttl-board", "u_admin")
+		if err != nil || len(entsAfter) != 1 || entsAfter[0].EntityID != "ent_keep" {
+			t.Fatalf("expected only ent_keep in GetAppEntities, got err=%v ents=%+v", err, entsAfter)
+		}
+		if _, _, err := k.TriggerMessageA2UIAction(ctx, TriggerMessageA2UIActionInput{
+			WorkspaceID: "ws_default", RoomID: "room_ttl", TargetSeq: a2uiSeq,
+			ActorID: "u_member", ActorKind: domain.ActorHuman, Action: "vote",
+		}); !errors.Is(err, domain.ErrCardExpired) {
+			t.Fatalf("expected ErrCardExpired on expired inline a2ui action, got %v", err)
+		}
+	})
+}
+
+func TestUpsertAppEntityPreservesExpiresAtAndSourceSeqAndCapsSize(t *testing.T) {
+	ctx := context.Background()
+	forEachDriver(t, func(t *testing.T, k *Kernel) {
+		_, err := k.CreateRoom(ctx, domain.Room{
+			WorkspaceID: "ws_default",
+			RoomID:      "room_ent_preserve",
+			Name:        "Entity Preserve Test",
+			Members: []domain.RoomMember{
+				{ID: "u_admin", Name: "Admin", Kind: domain.ActorHuman, IsAdmin: true},
+			},
+		})
+		if err != nil {
+			t.Fatalf("CreateRoom: %v", err)
+		}
+		if _, err := k.InstallApp(ctx, "ws_default", "room_ent_preserve", "u_admin", domain.ActorHuman, domain.AppSpec{
+			AppID: "board", Name: "Board", Runtime: domain.AppRuntimeDeclarative,
+			FSM: domain.AppFSM{Initial: "open", States: []string{"open", "done"}},
+		}); err != nil {
+			t.Fatalf("InstallApp: %v", err)
+		}
+
+		expAt := time.Now().Add(10 * time.Minute).UnixMilli()
+		_, created, _, err := k.UpsertAppEntity(ctx, UpsertEntityInput{
+			WorkspaceID: "ws_default", RoomID: "room_ent_preserve", AppID: "board",
+			ActorID: "u_admin", ActorKind: domain.ActorHuman,
+			Entity: domain.AppEntity{
+				EntityID:    "ent_1",
+				Status:      "open",
+				Fields:      map[string]any{"title": "v1"},
+				ExpiresAtMs: expAt,
+				SourceSeq:   42,
+			},
+		})
+		if err != nil {
+			t.Fatalf("UpsertAppEntity create: %v", err)
+		}
+		if created.ExpiresAtMs != expAt || created.SourceSeq != 42 {
+			t.Fatalf("unexpected created entity metadata: exp=%d src=%d", created.ExpiresAtMs, created.SourceSeq)
+		}
+
+		// Field-only update omitting ExpiresAtMs and SourceSeq (both 0) must preserve them.
+		_, updated, _, err := k.UpsertAppEntity(ctx, UpsertEntityInput{
+			WorkspaceID: "ws_default", RoomID: "room_ent_preserve", AppID: "board",
+			ActorID: "u_admin", ActorKind: domain.ActorHuman,
+			Entity: domain.AppEntity{
+				EntityID: "ent_1",
+				Status:   "open",
+				Fields:   map[string]any{"title": "v2"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("UpsertAppEntity update: %v", err)
+		}
+		if updated.ExpiresAtMs != expAt || updated.SourceSeq != 42 {
+			t.Fatalf("expected ExpiresAtMs=%d SourceSeq=42 to be preserved, got exp=%d src=%d", expAt, updated.ExpiresAtMs, updated.SourceSeq)
+		}
+
+		// Reject entity > 64 KiB without mutating existing room state.
+		oversized := strings.Repeat("a", maxAppEntityBytes+1024)
+		if _, _, _, err := k.UpsertAppEntity(ctx, UpsertEntityInput{
+			WorkspaceID: "ws_default", RoomID: "room_ent_preserve", AppID: "board",
+			ActorID: "u_admin", ActorKind: domain.ActorHuman,
+			Entity: domain.AppEntity{
+				EntityID: "ent_1",
+				Status:   "open",
+				Fields:   map[string]any{"blob": oversized},
+			},
+		}); err == nil {
+			t.Fatalf("expected error for oversized entity (>64 KiB)")
+		}
+		_, ents, err := k.GetAppEntities(ctx, "ws_default", "room_ent_preserve", "board", "u_admin")
+		if err != nil || len(ents) != 1 || ents[0].Fields["title"] != "v2" {
+			t.Fatalf("expected existing entity unchanged after rejected oversized upsert, got err=%v ents=%+v", err, ents)
+		}
+	})
+}
+
+func TestUnpinNonPinnedSeqHidesExpiredPins(t *testing.T) {
+	ctx := context.Background()
+	forEachDriver(t, func(t *testing.T, k *Kernel) {
+		_, err := k.CreateRoom(ctx, domain.Room{
+			WorkspaceID: "ws_default",
+			RoomID:      "room_unpin_exp",
+			Name:        "Unpin Expired Test",
+			Members: []domain.RoomMember{
+				{ID: "u_admin", Name: "Admin", Kind: domain.ActorHuman, IsAdmin: true},
+			},
+		})
+		if err != nil {
+			t.Fatalf("CreateRoom: %v", err)
+		}
+		evs1, _, err := k.PostChatMessage(ctx, PostMessageInput{
+			WorkspaceID: "ws_default", RoomID: "room_unpin_exp",
+			ActorID: "u_admin", ActorKind: domain.ActorHuman, Text: "expiring pin",
+		})
+		if err != nil {
+			t.Fatalf("PostChatMessage 1: %v", err)
+		}
+		evs2, _, err := k.PostChatMessage(ctx, PostMessageInput{
+			WorkspaceID: "ws_default", RoomID: "room_unpin_exp",
+			ActorID: "u_admin", ActorKind: domain.ActorHuman, Text: "not pinned",
+		})
+		if err != nil {
+			t.Fatalf("PostChatMessage 2: %v", err)
+		}
+
+		expAt := time.Now().Add(100 * time.Millisecond).UnixMilli()
+		if _, err := k.PinMessage(ctx, "ws_default", "room_unpin_exp", evs1[0].Seq, "temp", "u_admin", domain.ActorHuman, expAt); err != nil {
+			t.Fatalf("PinMessage: %v", err)
+		}
+		time.Sleep(140 * time.Millisecond)
+
+		pins, err := k.UnpinMessage(ctx, "ws_default", "room_unpin_exp", evs2[0].Seq, "u_admin", domain.ActorHuman)
+		if err != nil {
+			t.Fatalf("UnpinMessage: %v", err)
+		}
+		if len(pins) != 0 {
+			t.Fatalf("expected expired pin hidden when unpinning non-pinned seq, got %+v", pins)
+		}
+	})
+}
+
+func TestPatchMessageA2UIDataPrunesExpiredOverlays(t *testing.T) {
+	ctx := context.Background()
+	forEachDriver(t, func(t *testing.T, k *Kernel) {
+		_, err := k.CreateRoom(ctx, domain.Room{
+			WorkspaceID: "ws_default",
+			RoomID:      "room_a2ui_prune",
+			Name:        "A2UI Prune Test",
+			Members: []domain.RoomMember{
+				{ID: "u_admin", Name: "Admin", Kind: domain.ActorHuman, IsAdmin: true},
+			},
+		})
+		if err != nil {
+			t.Fatalf("CreateRoom: %v", err)
+		}
+		tmpl := map[string]any{
+			"type": "Column",
+			"children": []any{
+				map[string]any{"type": "Text", "value": "Card"},
+			},
+		}
+		expAt := time.Now().Add(100 * time.Millisecond).UnixMilli()
+		evsExp, _, err := k.PostChatMessage(ctx, PostMessageInput{
+			WorkspaceID: "ws_default", RoomID: "room_a2ui_prune",
+			ActorID: "u_admin", ActorKind: domain.ActorHuman, Text: "expiring card",
+			A2UI: map[string]any{"expires_at_ms": expAt, "template": tmpl, "data": map[string]any{"v": 1}},
+		})
+		if err != nil {
+			t.Fatalf("PostChatMessage expiring: %v", err)
+		}
+		evsLive, _, err := k.PostChatMessage(ctx, PostMessageInput{
+			WorkspaceID: "ws_default", RoomID: "room_a2ui_prune",
+			ActorID: "u_admin", ActorKind: domain.ActorHuman, Text: "live card",
+			A2UI: map[string]any{"template": tmpl, "data": map[string]any{"v": 1}},
+		})
+		if err != nil {
+			t.Fatalf("PostChatMessage live: %v", err)
+		}
+
+		// Patch expiring message before it expires so it is stored in r.MessageA2UI.
+		if _, _, err := k.PatchMessageA2UIData(ctx, PatchMessageA2UIInput{
+			WorkspaceID: "ws_default", RoomID: "room_a2ui_prune",
+			TargetSeq: evsExp[0].Seq, ActorID: "u_admin", ActorKind: domain.ActorHuman,
+			Data: map[string]any{"v": 2},
+		}); err != nil {
+			t.Fatalf("PatchMessageA2UIData expiring: %v", err)
+		}
+
+		time.Sleep(140 * time.Millisecond)
+
+		// Patching the live message should lazily prune the expired overlay from Room.MessageA2UI.
+		if _, _, err := k.PatchMessageA2UIData(ctx, PatchMessageA2UIInput{
+			WorkspaceID: "ws_default", RoomID: "room_a2ui_prune",
+			TargetSeq: evsLive[0].Seq, ActorID: "u_admin", ActorKind: domain.ActorHuman,
+			Data: map[string]any{"v": 2},
+		}); err != nil {
+			t.Fatalf("PatchMessageA2UIData live: %v", err)
+		}
+
+		stored, ok, err := k.drivers.Store.GetRoom(ctx, "ws_default", "room_a2ui_prune")
+		if err != nil || !ok {
+			t.Fatalf("Store.GetRoom: err=%v ok=%v", err, ok)
+		}
+		if _, exists := stored.MessageA2UI[evsExp[0].Seq]; exists {
+			t.Fatalf("expected expired MessageA2UI overlay seq=%d to be pruned", evsExp[0].Seq)
+		}
+		if _, exists := stored.MessageA2UI[evsLive[0].Seq]; !exists {
+			t.Fatalf("expected live MessageA2UI overlay seq=%d to remain", evsLive[0].Seq)
+		}
+	})
+
+	// Also verify maxEntries evicts lowest seq keys.
+	overlays := map[int64]map[string]any{
+		10: {"version": int64(1)},
+		2:  {"version": int64(1)},
+		5:  {"version": int64(1)},
+		1:  {"version": int64(1), "expires_at_ms": int64(500)},
+	}
+	pruned := pruneExpiredMessageA2UI(overlays, 1000, 2)
+	if len(pruned) != 2 {
+		t.Fatalf("expected 2 entries after prune, got %d (%+v)", len(pruned), pruned)
+	}
+	if _, ok := pruned[5]; !ok {
+		t.Fatalf("expected seq 5 to remain")
+	}
+	if _, ok := pruned[10]; !ok {
+		t.Fatalf("expected seq 10 to remain")
+	}
 }

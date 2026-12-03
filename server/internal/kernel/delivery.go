@@ -110,6 +110,11 @@ func (k *Kernel) getRoomBotDeliveries(ctx context.Context, wsID, roomID, botID s
 					continue
 				}
 				deliverEv = ev
+				if patched, ok := r.MessageA2UI[deliverEv.Seq]; ok && patched != nil {
+					p := clonePayload(deliverEv.Payload)
+					p["a2ui"] = deepCloneMap(patched)
+					deliverEv.Payload = p
+				}
 
 			case ev.Kind == domain.EventAgentTaskQueued && ev.OwnerGate == domain.GateOwnerApproved:
 				targetBot, _ := ev.Payload["bot_id"].(string)

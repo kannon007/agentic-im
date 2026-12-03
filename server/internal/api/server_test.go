@@ -2180,3 +2180,886 @@ func TestCORSAllowlistAndHealthServiceName(t *testing.T) {
 		t.Fatalf("missing origin: expected Vary='Origin', got %q", got)
 	}
 }
+
+func TestDeleteAppEntityAPIAndAutoEntityID(t *testing.T) {
+	h := newTestHarness(t, true, 0)
+	adminTok := h.issueHuman("u_admin", "Admin")
+	creatorTok := h.issueHuman("u_creator", "Creator")
+	otherTok := h.issueHuman("u_other", "Other")
+
+	_, botBody := h.doReq(http.MethodPost, "/v1/bots", adminTok, map[string]any{"name": "EntityBot"})
+	var botRes struct {
+		Bot    domain.BotAccount `json:"bot"`
+		BotKey string            `json:"bot_key"`
+	}
+	_ = json.Unmarshal(botBody, &botRes)
+
+	if c, body := h.doReq(http.MethodPost, "/v1/rooms", adminTok, domain.Room{
+		RoomID: "room_api_del_ent",
+		Name:   "API Delete Entity Room",
+		Members: []domain.RoomMember{
+			{ID: "u_admin", Name: "Admin", Kind: domain.ActorHuman, IsAdmin: true},
+			{ID: "u_creator", Name: "Creator", Kind: domain.ActorHuman},
+			{ID: "u_other", Name: "Other", Kind: domain.ActorHuman},
+		},
+	}); c != http.StatusCreated {
+		t.Fatalf("create room failed: %d %s", c, body)
+	}
+	if c, body := h.doReq(http.MethodPost, "/v1/rooms/room_api_del_ent/bots/"+botRes.Bot.BotID, adminTok, map[string]any{
+		"delivery_scope": "mention_only",
+		"app_capability": "write_only",
+	}); c != http.StatusOK {
+		t.Fatalf("mount bot failed: %d %s", c, body)
+	}
+
+	spec := domain.AppSpec{
+		Runtime:              domain.AppRuntimeDeclarative,
+		AppID:                "notes_app",
+		Name:                 "Notes",
+		Version:              1,
+		Fields:               []domain.AppField{{Key: "title", Label: "Title", Type: "string"}},
+		FSM:                  domain.AppFSM{Initial: "open", States: []string{"open", "done"}},
+		RBAC:                 domain.AppRBAC{Delete: []string{"creator", "room_admin", "authorized_bot"}},
+		AuthorizedWriterBots: []string{botRes.Bot.BotID},
+	}
+	if c, body := h.doReq(http.MethodPost, "/v1/rooms/room_api_del_ent/apps", adminTok, map[string]any{
+		"spec": spec,
+	}); c != http.StatusCreated {
+		t.Fatalf("install app failed: %d %s", c, body)
+	}
+
+	upsertEmptyID := func(tok, title string) string {
+		t.Helper()
+		c, body := h.doReq(http.MethodPost, "/v1/rooms/room_api_del_ent/apps/notes_app/entities", tok, map[string]any{
+			"entity": map[string]any{
+				"entity_id": "",
+				"fields":    map[string]any{"title": title},
+			},
+		})
+		if c != http.StatusOK {
+			t.Fatalf("upsert entity failed: %d %s", c, body)
+		}
+		var res struct {
+			Entity domain.AppEntity `json:"entity"`
+		}
+		_ = json.Unmarshal(body, &res)
+		if !strings.HasPrefix(res.Entity.EntityID, "ent_") || len(res.Entity.EntityID) < 8 {
+			t.Fatalf("expected auto-generated ent_... entity_id, got %q", res.Entity.EntityID)
+		}
+		return res.Entity.EntityID
+	}
+
+	entCreator := upsertEmptyID(creatorTok, "by-creator")
+	entAdmin := upsertEmptyID(creatorTok, "for-admin-del")
+	entBot := upsertEmptyID(creatorTok, "for-bot-del")
+
+	c, syncBeforeBody := h.doReq(http.MethodGet, "/v1/rooms/room_api_del_ent/sync?after_seq=0", adminTok, nil)
+	if c != http.StatusOK {
+		t.Fatalf("sync before failed: %d %s", c, syncBeforeBody)
+	}
+	var syncBefore domain.RoomSyncResponse
+	_ = json.Unmarshal(syncBeforeBody, &syncBefore)
+	seqBefore := syncBefore.Room.LastSeq
+
+	// Unauthorized member -> 403
+	if c, body := h.doReq(http.MethodDelete, "/v1/rooms/room_api_del_ent/apps/notes_app/entities/"+entCreator, otherTok, nil); c != http.StatusForbidden {
+		t.Fatalf("expected 403 for unauthorized member delete, got %d %s", c, body)
+	}
+
+	// Creator deletes own entity -> 200 with Seq=0, deleted=true, state_only=true
+	c, delBody := h.doReq(http.MethodDelete, "/v1/rooms/room_api_del_ent/apps/notes_app/entities/"+entCreator, creatorTok, nil)
+	if c != http.StatusOK {
+		t.Fatalf("expected 200 for creator delete, got %d %s", c, delBody)
+	}
+	var delResp struct {
+		Deleted  bool             `json:"deleted"`
+		EntityID string           `json:"entity_id"`
+		Event    domain.RoomEvent `json:"event"`
+	}
+	_ = json.Unmarshal(delBody, &delResp)
+	if !delResp.Deleted || delResp.EntityID != entCreator || delResp.Event.Seq != 0 ||
+		delResp.Event.Kind != domain.EventAppStatePatched ||
+		delResp.Event.Payload["deleted"] != true || delResp.Event.Payload["state_only"] != true {
+		t.Fatalf("unexpected delete response: %+v", delResp)
+	}
+
+	// Admin deletes entity -> 200
+	if c, body := h.doReq(http.MethodDelete, "/v1/rooms/room_api_del_ent/apps/notes_app/entities/"+entAdmin, adminTok, nil); c != http.StatusOK {
+		t.Fatalf("expected 200 for admin delete, got %d %s", c, body)
+	}
+
+	// Authorized bot deletes entity -> 200
+	if c, body := h.doReq(http.MethodDelete, "/v1/rooms/room_api_del_ent/apps/notes_app/entities/"+entBot, botRes.BotKey, nil); c != http.StatusOK {
+		t.Fatalf("expected 200 for authorized_bot delete, got %d %s", c, body)
+	}
+
+	// Repeat delete -> 404
+	if c, body := h.doReq(http.MethodDelete, "/v1/rooms/room_api_del_ent/apps/notes_app/entities/"+entCreator, adminTok, nil); c != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing entity delete, got %d %s", c, body)
+	}
+
+	// Verify room.LastSeq unchanged and entities empty
+	c, syncAfterBody := h.doReq(http.MethodGet, "/v1/rooms/room_api_del_ent/sync?after_seq=0", adminTok, nil)
+	if c != http.StatusOK {
+		t.Fatalf("sync after failed: %d %s", c, syncAfterBody)
+	}
+	var syncAfter domain.RoomSyncResponse
+	_ = json.Unmarshal(syncAfterBody, &syncAfter)
+	if syncAfter.Room.LastSeq != seqBefore {
+		t.Fatalf("expected room.LastSeq unchanged (%d), got %d", seqBefore, syncAfter.Room.LastSeq)
+	}
+	if len(syncAfter.Room.AppEntities["notes_app"]) != 0 {
+		t.Fatalf("expected 0 remaining entities, got %d", len(syncAfter.Room.AppEntities["notes_app"]))
+	}
+}
+
+func newTestHarnessWithDriver(t *testing.T, driver string) *testHarness {
+	t.Helper()
+	var store ports.EventStore
+	var err error
+	if driver == "memory" {
+		store = memory.NewStore()
+	} else {
+		store, err = pebble.Open(t.TempDir())
+		if err != nil {
+			t.Fatalf("open pebble: %v", err)
+		}
+	}
+	drivers := &ports.Drivers{
+		Store:  store,
+		Cache:  memory.NewCache(),
+		Broker: memory.NewBroker(),
+	}
+	k, err := kernel.New(drivers, kernel.Config{MaxHopCount: 6})
+	if err != nil {
+		t.Fatalf("new kernel: %v", err)
+	}
+	a, err := auth.NewAuthenticator(store, nil, true)
+	if err != nil {
+		t.Fatalf("new auth: %v", err)
+	}
+	srv, err := api.NewServer(k, a, api.ServerOptions{
+		ArtifactDir: t.TempDir(),
+		WS: api.WSConfig{
+			ReadTimeout:  15 * time.Second,
+			WriteTimeout: 5 * time.Second,
+			PingInterval: 10 * time.Second,
+		},
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(func() {
+		ts.Close()
+		_ = srv.Close()
+		_ = k.Close()
+		_ = drivers.Close()
+	})
+	return &testHarness{t: t, drivers: drivers, kernel: k, auth: a, srv: srv, ts: ts}
+}
+
+func TestInlineA2UIMessageActionAndPatchAPI(t *testing.T) {
+	validTemplate := map[string]any{
+		"type": "Column",
+		"gap":  6,
+		"children": []any{
+			map[string]any{"type": "Text", "value": "{{data.title}}", "weight": "bold"},
+			map[string]any{"type": "Badge", "value": "{{data.state}}"},
+			map[string]any{
+				"type":  "Button",
+				"label": "Choose",
+				"action": map[string]any{
+					"type":      "bot_action",
+					"action_id": "pick_option",
+				},
+			},
+		},
+	}
+
+	for _, driver := range []string{"memory", "pebble"} {
+		t.Run(driver, func(t *testing.T) {
+			h := newTestHarnessWithDriver(t, driver)
+			adminTok := h.issueHuman("u_admin", "Admin")
+			aliceTok := h.issueHuman("u_alice", "Alice")
+
+			// Create authoring Bot and an unrelated Bot.
+			c, botBody := h.doReq(http.MethodPost, "/v1/bots", adminTok, map[string]any{"name": "CardBot"})
+			if c != http.StatusCreated {
+				t.Fatalf("create CardBot failed: %d %s", c, botBody)
+			}
+			var authorBot struct {
+				Bot    domain.BotAccount `json:"bot"`
+				BotKey string            `json:"bot_key"`
+			}
+			_ = json.Unmarshal(botBody, &authorBot)
+
+			c, otherBotBody := h.doReq(http.MethodPost, "/v1/bots", aliceTok, map[string]any{"name": "OtherBot"})
+			if c != http.StatusCreated {
+				t.Fatalf("create OtherBot failed: %d %s", c, otherBotBody)
+			}
+			var otherBot struct {
+				Bot    domain.BotAccount `json:"bot"`
+				BotKey string            `json:"bot_key"`
+			}
+			_ = json.Unmarshal(otherBotBody, &otherBot)
+
+			// Create room and mount both Bots (authoring Bot strictly in mention_only mode).
+			if c, body := h.doReq(http.MethodPost, "/v1/rooms", adminTok, domain.Room{
+				RoomID: "room_a2ui_api",
+				Name:   "Inline A2UI API Room",
+				Members: []domain.RoomMember{
+					{ID: "u_admin", Name: "Admin", Kind: domain.ActorHuman, IsAdmin: true},
+					{ID: "u_alice", Name: "Alice", Kind: domain.ActorHuman},
+				},
+			}); c != http.StatusCreated {
+				t.Fatalf("create room failed: %d %s", c, body)
+			}
+			if c, body := h.doReq(http.MethodPost, "/v1/rooms/room_a2ui_api/bots/"+authorBot.Bot.BotID, adminTok, map[string]any{
+				"delivery_scope": "mention_only",
+				"app_capability": "none",
+			}); c != http.StatusOK {
+				t.Fatalf("mount author bot failed: %d %s", c, body)
+			}
+			if c, body := h.doReq(http.MethodPost, "/v1/rooms/room_a2ui_api/bots/"+otherBot.Bot.BotID, adminTok, map[string]any{
+				"delivery_scope": "all_messages",
+				"app_capability": "none",
+			}); c != http.StatusOK {
+				t.Fatalf("mount other bot failed: %d %s", c, body)
+			}
+
+			// 1. Disallowed components (including via Repeat.template) and URL bypasses must be rejected with 400.
+			for _, bad := range []string{"Script", "HttpFetch"} {
+				if c, body := h.doReq(http.MethodPost, "/v1/rooms/room_a2ui_api/events", authorBot.BotKey, map[string]any{
+					"a2ui": map[string]any{
+						"template": map[string]any{"type": bad, "value": "bad"},
+						"data":     map[string]any{},
+					},
+				}); c != http.StatusBadRequest {
+					t.Fatalf("expected 400 for disallowed component %q, got %d %s", bad, c, body)
+				}
+				if c, body := h.doReq(http.MethodPost, "/v1/rooms/room_a2ui_api/events", authorBot.BotKey, map[string]any{
+					"a2ui": map[string]any{
+						"template": map[string]any{
+							"type":     "Repeat",
+							"each":     "$.items",
+							"template": map[string]any{"type": bad, "value": "bad"},
+						},
+						"data": map[string]any{},
+					},
+				}); c != http.StatusBadRequest {
+					t.Fatalf("expected 400 for Repeat.template disallowed component %q, got %d %s", bad, c, body)
+				}
+			}
+			for _, badURL := range []string{"{{$.a}}javascript:alert(1){{$.b}}", "vbscript:msgbox(1)", "blob:https://evil.test/1", "java\tscript:alert(1)"} {
+				if c, body := h.doReq(http.MethodPost, "/v1/rooms/room_a2ui_api/events", authorBot.BotKey, map[string]any{
+					"a2ui": map[string]any{
+						"template": map[string]any{
+							"type": "Repeat",
+							"each": "$.items",
+							"template": map[string]any{
+								"type":  "ExternalLink",
+								"label": "Bad",
+								"url":   badURL,
+							},
+						},
+						"data": map[string]any{},
+					},
+				}); c != http.StatusBadRequest {
+					t.Fatalf("expected 400 for Repeat.template bad url %q, got %d %s", badURL, c, body)
+				}
+			}
+
+			// 2. Author Bot posts inline A2UI message with empty text and omitted version -> normalized to 1.
+			c, postBody := h.doReq(http.MethodPost, "/v1/rooms/room_a2ui_api/events", authorBot.BotKey, map[string]any{
+				"a2ui": map[string]any{
+					"template": validTemplate,
+					"data":     map[string]any{"title": "Card One", "state": "initial"},
+				},
+			})
+			if c != http.StatusOK {
+				t.Fatalf("post inline a2ui failed: %d %s", c, postBody)
+			}
+			var postResp struct {
+				Events []domain.RoomEvent `json:"events"`
+			}
+			_ = json.Unmarshal(postBody, &postResp)
+			if len(postResp.Events) != 1 {
+				t.Fatalf("expected 1 event, got %d", len(postResp.Events))
+			}
+			msgSeq := postResp.Events[0].Seq
+			a2uiInitial, _ := postResp.Events[0].Payload["a2ui"].(map[string]any)
+			if v, _ := a2uiInitial["version"].(float64); int64(v) != 1 {
+				t.Fatalf("expected normalized version=1, got %#v", a2uiInitial)
+			}
+
+			// Record room.LastSeq before action & patch.
+			c, syncBeforeBody := h.doReq(http.MethodGet, "/v1/rooms/room_a2ui_api/sync?after=0", aliceTok, nil)
+			if c != http.StatusOK {
+				t.Fatalf("sync before failed: %d %s", c, syncBeforeBody)
+			}
+			var syncBefore domain.RoomSyncResponse
+			_ = json.Unmarshal(syncBeforeBody, &syncBefore)
+			seqBefore := syncBefore.Room.LastSeq
+
+			// Open real WS connections for authoring Bot and human Alice.
+			botWS := dialWS(t, h.ts.URL, "/v1/ws?workspace_id=ws_default", authorBot.BotKey)
+			defer botWS.Close()
+			aliceWS := dialWS(t, h.ts.URL, "/v1/ws?workspace_id=ws_default", aliceTok)
+			defer aliceWS.Close()
+
+			// 3. Unauthenticated action -> 401.
+			actionPath := fmt.Sprintf("/v1/rooms/room_a2ui_api/events/%d/action", msgSeq)
+			if c, _ := h.doReq(http.MethodPost, actionPath, "", map[string]any{"action": "pick_option"}); c != http.StatusUnauthorized {
+				t.Fatalf("expected 401 for unauth action, got %d", c)
+			}
+
+			// 4. Alice triggers action (trying to spoof actor_id -> ignored, real identity stamped).
+			c, actBody := h.doReq(http.MethodPost, actionPath, aliceTok, map[string]any{
+				"actor_id": "u_admin",
+				"action":   "pick_option",
+				"payload":  map[string]any{"choice": "opt_b"},
+			})
+			if c != http.StatusOK {
+				t.Fatalf("action failed: %d %s", c, actBody)
+			}
+			var actResp struct {
+				OK         bool             `json:"ok"`
+				TargetSeq  int64            `json:"target_seq"`
+				Dispatched bool             `json:"dispatched"`
+				Event      domain.RoomEvent `json:"event"`
+			}
+			_ = json.Unmarshal(actBody, &actResp)
+			if !actResp.OK || !actResp.Dispatched || actResp.TargetSeq != msgSeq ||
+				actResp.Event.Seq != 0 || actResp.Event.Kind != domain.EventA2UIMessageAction ||
+				actResp.Event.ActorID != "u_alice" || actResp.Event.ActorName != "Alice" {
+				t.Fatalf("unexpected action response: %+v", actResp)
+			}
+
+			// Authoring Bot receives BotDelivery over WS with IsMentioned=true and real Alice identity.
+			deadline := time.Now().Add(3 * time.Second)
+			gotBotAction := false
+			for time.Now().Before(deadline) {
+				raw, err := botWS.ReadText(time.Until(deadline))
+				if err != nil {
+					t.Fatalf("read botWS: %v", err)
+				}
+				var env struct {
+					FrameType   string             `json:"frame_type"`
+					IsMentioned bool               `json:"is_mentioned"`
+					Payload     domain.BotDelivery `json:"payload"`
+				}
+				if err := json.Unmarshal(raw, &env); err != nil {
+					continue
+				}
+				if env.FrameType == "delivery" && env.Payload.Event.Kind == domain.EventA2UIMessageAction {
+					ev := env.Payload.Event
+					if !env.IsMentioned || !env.Payload.IsMentioned || ev.Seq != 0 ||
+						ev.ActorID != "u_alice" || ev.ActorName != "Alice" ||
+						ev.Payload["actor_id"] != "u_alice" || ev.Payload["actor_name"] != "Alice" ||
+						ev.Payload["action"] != "pick_option" || ev.Payload["target_bot_id"] != authorBot.Bot.BotID {
+						t.Fatalf("unexpected bot WS action delivery: %+v", env)
+					}
+					if ver, _ := ev.Payload["a2ui_version"].(float64); int64(ver) != 1 {
+						t.Fatalf("expected a2ui_version=1 in bot WS delivery, got %#v", ev.Payload["a2ui_version"])
+					}
+					gotBotAction = true
+					break
+				}
+			}
+			if !gotBotAction {
+				t.Fatalf("author bot WS did not receive a2ui.message_action delivery")
+			}
+
+			// 5. PATCH /events/{seq}/a2ui-data authorization & CAS checks.
+			patchPath := fmt.Sprintf("/v1/rooms/room_a2ui_api/events/%d/a2ui-data", msgSeq)
+			if c, body := h.doReq(http.MethodPatch, patchPath, aliceTok, map[string]any{
+				"data": map[string]any{"title": "hacked"},
+			}); c != http.StatusForbidden {
+				t.Fatalf("expected 403 for non-author non-admin patch, got %d %s", c, body)
+			}
+			if c, body := h.doReq(http.MethodPatch, patchPath, otherBot.BotKey, map[string]any{
+				"data": map[string]any{"title": "hacked-by-bot"},
+			}); c != http.StatusForbidden {
+				t.Fatalf("expected 403 for non-author bot patch, got %d %s", c, body)
+			}
+			if c, body := h.doReq(http.MethodPatch, patchPath, authorBot.BotKey, map[string]any{
+				"expected_version": 99,
+				"data":             map[string]any{"title": "stale"},
+			}); c != http.StatusConflict {
+				t.Fatalf("expected 409 Conflict for wrong expected_version, got %d %s", c, body)
+			}
+
+			// 6. Author Bot patches data with expected_version=1 -> 200, version=2, Alice WS receives a2ui.message_patched (seq=0, state_only=true).
+			c, patchBody := h.doReq(http.MethodPatch, patchPath, authorBot.BotKey, map[string]any{
+				"expected_version": 1,
+				"data":             map[string]any{"title": "Card One", "state": "active", "selected": "opt_b"},
+			})
+			if c != http.StatusOK {
+				t.Fatalf("author bot patch failed: %d %s", c, patchBody)
+			}
+			var patchResp struct {
+				Event     domain.RoomEvent `json:"event"`
+				TargetSeq int64            `json:"target_seq"`
+				A2UI      map[string]any   `json:"a2ui"`
+			}
+			_ = json.Unmarshal(patchBody, &patchResp)
+			if patchResp.TargetSeq != msgSeq || patchResp.Event.Seq != 0 ||
+				patchResp.Event.Kind != domain.EventA2UIMessagePatched ||
+				patchResp.Event.Payload["state_only"] != true {
+				t.Fatalf("unexpected patch HTTP response: %+v", patchResp)
+			}
+			if v, _ := patchResp.A2UI["version"].(float64); int64(v) != 2 {
+				t.Fatalf("expected patched version=2, got %#v", patchResp.A2UI)
+			}
+
+			wsDeadline := time.Now().Add(3 * time.Second)
+			gotHumanPatch := false
+			for time.Now().Before(wsDeadline) {
+				raw, err := aliceWS.ReadText(time.Until(wsDeadline))
+				if err != nil {
+					t.Fatalf("read aliceWS: %v", err)
+				}
+				var ev domain.RoomEvent
+				if err := json.Unmarshal(raw, &ev); err != nil {
+					continue
+				}
+				if ev.Kind == domain.EventA2UIMessagePatched {
+					if ev.Seq != 0 || ev.Payload["state_only"] != true {
+						t.Fatalf("unexpected human WS patch frame: %+v", ev)
+					}
+					ts, _ := ev.Payload["target_seq"].(float64)
+					a2uiMap, _ := ev.Payload["a2ui"].(map[string]any)
+					dataMap, _ := a2uiMap["data"].(map[string]any)
+					ver, _ := a2uiMap["version"].(float64)
+					if int64(ts) != msgSeq || int64(ver) != 2 || dataMap["selected"] != "opt_b" {
+						t.Fatalf("unexpected human WS patch payload: %+v", ev.Payload)
+					}
+					gotHumanPatch = true
+					break
+				}
+			}
+			if !gotHumanPatch {
+				t.Fatalf("human WS did not receive a2ui.message_patched")
+			}
+
+			// 7. Room admin can also patch with expected_version=2 -> version=3.
+			c, adminPatchBody := h.doReq(http.MethodPatch, patchPath, adminTok, map[string]any{
+				"expected_version": 2,
+				"data":             map[string]any{"title": "Card One", "state": "closed", "selected": "opt_b"},
+			})
+			if c != http.StatusOK {
+				t.Fatalf("admin patch failed: %d %s", c, adminPatchBody)
+			}
+
+			// 8. SyncRoom returns overlaid v3 a2ui.data and 0 LastSeq growth, while omitting room.message_a2ui.
+			c, syncAfterBody := h.doReq(http.MethodGet, "/v1/rooms/room_a2ui_api/sync?after=0", aliceTok, nil)
+			if c != http.StatusOK {
+				t.Fatalf("sync after failed: %d %s", c, syncAfterBody)
+			}
+			if strings.Contains(string(syncAfterBody), `"message_a2ui"`) {
+				t.Fatalf("GET /v1/rooms/{id}/sync leaked message_a2ui field: %s", syncAfterBody)
+			}
+			var syncAfter domain.RoomSyncResponse
+			_ = json.Unmarshal(syncAfterBody, &syncAfter)
+			if syncAfter.Room.LastSeq != seqBefore {
+				t.Fatalf("expected room.LastSeq unchanged (%d), got %d", seqBefore, syncAfter.Room.LastSeq)
+			}
+			if syncAfter.Room.MessageA2UI != nil {
+				t.Fatalf("expected syncAfter.Room.MessageA2UI to be nil, got %#v", syncAfter.Room.MessageA2UI)
+			}
+			var found bool
+			for _, ev := range syncAfter.Events {
+				if ev.Seq == msgSeq {
+					a2uiMap, _ := ev.Payload["a2ui"].(map[string]any)
+					dataMap, _ := a2uiMap["data"].(map[string]any)
+					ver, _ := a2uiMap["version"].(float64)
+					if int64(ver) != 3 || dataMap["state"] != "closed" || dataMap["selected"] != "opt_b" {
+						t.Fatalf("expected synced v3 a2ui data, got %#v", a2uiMap)
+					}
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("msgSeq=%d not found in SyncRoom response", msgSeq)
+			}
+
+			// 9. mention_only Bot calling GET /v1/rooms must NOT see message_a2ui or unmentioned patched A2UI content.
+			// Register a separate mention_only observer bot in the room who was never mentioned on the A2UI message.
+			c, mentionOnlyBotBody := h.doReq(http.MethodPost, "/v1/bots", adminTok, map[string]any{
+				"name":                    "MentionOnly Observer",
+				"owner_approval_required": false,
+			})
+			if c != http.StatusCreated {
+				t.Fatalf("register mention_only observer bot failed: %d %s", c, mentionOnlyBotBody)
+			}
+			var mentionOnlyBot struct {
+				Bot    domain.BotAccount `json:"bot"`
+				BotKey string            `json:"bot_key"`
+			}
+			_ = json.Unmarshal(mentionOnlyBotBody, &mentionOnlyBot)
+			if c, body := h.doReq(http.MethodPost, "/v1/rooms/room_a2ui_api/bots/"+mentionOnlyBot.Bot.BotID, adminTok, map[string]any{
+				"delivery_scope": "mention_only",
+				"app_capability": "none",
+			}); c != http.StatusOK {
+				t.Fatalf("mount mention_only observer bot failed: %d %s", c, body)
+			}
+			// Patch with a unique secret marker so any leak in /v1/rooms or /v1/me/sync is unmistakably detected.
+			const secretMarker = "SUPER_SECRET_INLINE_A2UI_MARKER_9911"
+			if c, body := h.doReq(http.MethodPatch, patchPath, adminTok, map[string]any{
+				"expected_version": 3,
+				"data":             map[string]any{"title": secretMarker, "state": "closed"},
+			}); c != http.StatusOK {
+				t.Fatalf("admin secret marker patch failed: %d %s", c, body)
+			}
+			c, botRoomsBody := h.doReq(http.MethodGet, "/v1/rooms", mentionOnlyBot.BotKey, nil)
+			if c != http.StatusOK {
+				t.Fatalf("mention_only bot GET /v1/rooms failed: %d %s", c, botRoomsBody)
+			}
+			if strings.Contains(string(botRoomsBody), `"message_a2ui"`) || strings.Contains(string(botRoomsBody), secretMarker) {
+				t.Fatalf("mention_only bot GET /v1/rooms leaked inline A2UI overlay: %s", botRoomsBody)
+			}
+			c, humanRoomsBody := h.doReq(http.MethodGet, "/v1/rooms", aliceTok, nil)
+			if c != http.StatusOK {
+				t.Fatalf("human GET /v1/rooms failed: %d %s", c, humanRoomsBody)
+			}
+			if strings.Contains(string(humanRoomsBody), `"message_a2ui"`) || strings.Contains(string(humanRoomsBody), secretMarker) {
+				t.Fatalf("human GET /v1/rooms leaked message_a2ui: %s", humanRoomsBody)
+			}
+			c, meSyncBody := h.doReq(http.MethodGet, "/v1/me/sync?after_pts=0", aliceTok, nil)
+			if c != http.StatusOK {
+				t.Fatalf("GET /v1/me/sync failed: %d %s", c, meSyncBody)
+			}
+			if strings.Contains(string(meSyncBody), `"message_a2ui"`) || strings.Contains(string(meSyncBody), secretMarker) {
+				t.Fatalf("GET /v1/me/sync leaked message_a2ui: %s", meSyncBody)
+			}
+
+			// 10. Recalling the message purges the stored overlay and leaves no secret marker in any endpoint.
+			recallPath := fmt.Sprintf("/v1/rooms/room_a2ui_api/events/%d/recall", msgSeq)
+			if c, body := h.doReq(http.MethodPost, recallPath, adminTok, map[string]any{}); c != http.StatusOK {
+				t.Fatalf("recall inline a2ui msg failed: %d %s", c, body)
+			}
+			for _, ep := range []struct {
+				path string
+				tok  string
+			}{
+				{"/v1/rooms", aliceTok},
+				{"/v1/rooms", mentionOnlyBot.BotKey},
+				{"/v1/me/sync?after_pts=0", aliceTok},
+				{"/v1/rooms/room_a2ui_api/sync?after=0", aliceTok},
+			} {
+				c, respBody := h.doReq(http.MethodGet, ep.path, ep.tok, nil)
+				if c != http.StatusOK {
+					t.Fatalf("GET %s after recall failed: %d %s", ep.path, c, respBody)
+				}
+				if strings.Contains(string(respBody), `"message_a2ui"`) || strings.Contains(string(respBody), secretMarker) {
+					t.Fatalf("GET %s after recall leaked recalled A2UI overlay: %s", ep.path, respBody)
+				}
+			}
+		})
+	}
+}
+
+func TestPinUnpinMessageHTTPAndWS(t *testing.T) {
+	for _, driver := range []string{"memory", "pebble"} {
+		t.Run(driver, func(t *testing.T) {
+			h := newTestHarnessWithDriver(t, driver)
+			adminTok := h.issueHuman("u_admin", "Admin")
+			aliceTok := h.issueHuman("u_alice", "Alice")
+
+			// Create a Bot owned by Admin and a delegated human token for Admin (Human-Only guard must reject it!).
+			c, botBody := h.doReq(http.MethodPost, "/v1/bots", adminTok, map[string]any{"name": "PinBot"})
+			if c != http.StatusCreated {
+				t.Fatalf("create PinBot failed: %d %s", c, botBody)
+			}
+			var pinBot struct {
+				Bot    domain.BotAccount `json:"bot"`
+				BotKey string            `json:"bot_key"`
+			}
+			_ = json.Unmarshal(botBody, &pinBot)
+
+			c, delBody := h.doReq(http.MethodPut, "/v1/me/delegation", adminTok, map[string]any{
+				"agent_id":         "agent_admin_proxy",
+				"enabled":          true,
+				"scopes":           []string{"read:messages", "reply:allowlist"},
+				"allowed_room_ids": []string{"room_pins_api"},
+			})
+			if c != http.StatusOK {
+				t.Fatalf("put delegation failed: %d %s", c, delBody)
+			}
+			var delRes struct {
+				DelegationKey string `json:"delegation_key"`
+			}
+			_ = json.Unmarshal(delBody, &delRes)
+
+			if c, body := h.doReq(http.MethodPost, "/v1/rooms", adminTok, domain.Room{
+				RoomID: "room_pins_api",
+				Name:   "Pins API Room",
+				Members: []domain.RoomMember{
+					{ID: "u_admin", Name: "Admin", Kind: domain.ActorHuman, IsAdmin: true},
+					{ID: "u_alice", Name: "Alice", Kind: domain.ActorHuman},
+				},
+			}); c != http.StatusCreated {
+				t.Fatalf("create room failed: %d %s", c, body)
+			}
+			if c, body := h.doReq(http.MethodPost, "/v1/rooms/room_pins_api/bots/"+pinBot.Bot.BotID, adminTok, map[string]any{
+				"delivery_scope": "mention_only",
+				"app_capability": "none",
+			}); c != http.StatusOK {
+				t.Fatalf("mount bot failed: %d %s", c, body)
+			}
+
+			postMsg := func(tok string, body map[string]any) int64 {
+				t.Helper()
+				code, raw := h.doReq(http.MethodPost, "/v1/rooms/room_pins_api/events", tok, body)
+				if code != http.StatusOK {
+					t.Fatalf("post msg failed: %d %s", code, raw)
+				}
+				var resp struct {
+					Events []domain.RoomEvent `json:"events"`
+				}
+				_ = json.Unmarshal(raw, &resp)
+				return resp.Events[0].Seq
+			}
+
+			seq1 := postMsg(aliceTok, map[string]any{"text": "第一条普通消息"})
+			seq2 := postMsg(pinBot.BotKey, map[string]any{
+				"a2ui": map[string]any{
+					"template": map[string]any{"type": "Text", "value": "{{$.title}}"},
+					"data":     map[string]any{"title": "Bot 投票卡"},
+				},
+			})
+			seq3 := postMsg(adminTok, map[string]any{"text": "第三条公告"})
+			seq4 := postMsg(adminTok, map[string]any{"text": "第四条置顶"})
+
+			c, syncBeforeRaw := h.doReq(http.MethodGet, "/v1/rooms/room_pins_api/sync?after=0", aliceTok, nil)
+			if c != http.StatusOK {
+				t.Fatalf("sync before failed: %d %s", c, syncBeforeRaw)
+			}
+			var syncBefore domain.RoomSyncResponse
+			_ = json.Unmarshal(syncBeforeRaw, &syncBefore)
+			seqBefore := syncBefore.Room.LastSeq
+
+			aliceWS := dialWS(t, h.ts.URL, "/v1/ws?workspace_id=ws_default", aliceTok)
+			defer aliceWS.Close()
+
+			readWSPinUpdate := func(wantCount int) domain.RoomEvent {
+				t.Helper()
+				deadline := time.Now().Add(3 * time.Second)
+				for time.Now().Before(deadline) {
+					raw, err := aliceWS.ReadText(time.Until(deadline))
+					if err != nil {
+						t.Fatalf("read aliceWS: %v", err)
+					}
+					var ev domain.RoomEvent
+					if err := json.Unmarshal(raw, &ev); err != nil {
+						continue
+					}
+					if ev.Kind == domain.EventRoomPinsUpdated {
+						if ev.Seq != 0 || ev.Payload["state_only"] != true {
+							t.Fatalf("unexpected WS room.pins_updated frame: %+v", ev)
+						}
+						rawPins, _ := ev.Payload["pinned_messages"].([]any)
+						if len(rawPins) == wantCount {
+							return ev
+						}
+					}
+				}
+				t.Fatalf("timed out waiting for WS room.pins_updated count=%d", wantCount)
+				return domain.RoomEvent{}
+			}
+
+			// 1. Non-admin member & delegated admin token must be rejected with 403.
+			if c, body := h.doReq(http.MethodPost, "/v1/rooms/room_pins_api/pins", aliceTok, map[string]any{"seq": seq1}); c != http.StatusForbidden {
+				t.Fatalf("expected 403 for non-admin member pin, got %d %s", c, body)
+			}
+			if c, body := h.doReq(http.MethodPost, "/v1/rooms/room_pins_api/pins", delRes.DelegationKey, map[string]any{"seq": seq1}); c != http.StatusForbidden {
+				t.Fatalf("expected 403 for delegated token pin, got %d %s", c, body)
+			}
+			if c, body := h.doReq(http.MethodPost, "/v1/rooms/room_pins_api/pins", pinBot.BotKey, map[string]any{"seq": seq1}); c != http.StatusForbidden {
+				t.Fatalf("expected 403 for bot pinning someone else's message, got %d %s", c, body)
+			}
+
+			// 2. Admin pins seq1 -> 200 + WS broadcast.
+			c, pin1Raw := h.doReq(http.MethodPost, "/v1/rooms/room_pins_api/pins", adminTok, map[string]any{"seq": seq1})
+			if c != http.StatusOK {
+				t.Fatalf("admin pin seq1 failed: %d %s", c, pin1Raw)
+			}
+			var pinResp struct {
+				PinnedMessages []domain.PinnedMessage `json:"pinned_messages"`
+			}
+			_ = json.Unmarshal(pin1Raw, &pinResp)
+			if len(pinResp.PinnedMessages) != 1 || pinResp.PinnedMessages[0].Seq != seq1 || pinResp.PinnedMessages[0].Label != "第一条普通消息" {
+				t.Fatalf("unexpected pin1 response: %+v", pinResp)
+			}
+			readWSPinUpdate(1)
+
+			// 3. Authoring Bot self-pins seq2 (A2UI card) -> 200 + derived label "Bot 投票卡".
+			c, pin2Raw := h.doReq(http.MethodPost, "/v1/rooms/room_pins_api/pins", pinBot.BotKey, map[string]any{"seq": seq2})
+			if c != http.StatusOK {
+				t.Fatalf("bot self-pin seq2 failed: %d %s", c, pin2Raw)
+			}
+			_ = json.Unmarshal(pin2Raw, &pinResp)
+			if len(pinResp.PinnedMessages) != 2 || pinResp.PinnedMessages[0].Seq != seq2 || pinResp.PinnedMessages[0].Label != "Bot 投票卡" {
+				t.Fatalf("unexpected pin2 response: %+v", pinResp)
+			}
+			readWSPinUpdate(2)
+
+			// 4. Pin seq3 and seq4 -> max-3 eviction removes seq1, keeping [seq4, seq3, seq2].
+			if c, body := h.doReq(http.MethodPost, "/v1/rooms/room_pins_api/pins", adminTok, map[string]any{"seq": seq3, "label": "公告置顶"}); c != http.StatusOK {
+				t.Fatalf("admin pin seq3 failed: %d %s", c, body)
+			}
+			readWSPinUpdate(3)
+			c, pin4Raw := h.doReq(http.MethodPost, "/v1/rooms/room_pins_api/pins", adminTok, map[string]any{"seq": seq4})
+			if c != http.StatusOK {
+				t.Fatalf("admin pin seq4 failed: %d %s", c, pin4Raw)
+			}
+			_ = json.Unmarshal(pin4Raw, &pinResp)
+			if len(pinResp.PinnedMessages) != 3 || pinResp.PinnedMessages[0].Seq != seq4 || pinResp.PinnedMessages[1].Seq != seq3 || pinResp.PinnedMessages[2].Seq != seq2 {
+				t.Fatalf("expected [seq4, seq3, seq2] after max-3 eviction, got %+v", pinResp.PinnedMessages)
+			}
+			readWSPinUpdate(3)
+
+			// 5. SyncRoom returns room.pinned_messages and confirms 0 room.LastSeq growth.
+			c, syncMidRaw := h.doReq(http.MethodGet, "/v1/rooms/room_pins_api/sync?after=0", aliceTok, nil)
+			if c != http.StatusOK {
+				t.Fatalf("sync mid failed: %d %s", c, syncMidRaw)
+			}
+			var syncMid domain.RoomSyncResponse
+			_ = json.Unmarshal(syncMidRaw, &syncMid)
+			if syncMid.Room.LastSeq != seqBefore {
+				t.Fatalf("expected 0 LastSeq growth (%d), got %d", seqBefore, syncMid.Room.LastSeq)
+			}
+			if len(syncMid.Room.PinnedMessages) != 3 || syncMid.Room.PinnedMessages[0].Seq != seq4 {
+				t.Fatalf("expected SyncRoom pinned_messages=[seq4,seq3,seq2], got %+v", syncMid.Room.PinnedMessages)
+			}
+
+			// 6. Delegated token and non-admin member rejected 403 on DELETE /pins/{seq}.
+			if c, body := h.doReq(http.MethodDelete, fmt.Sprintf("/v1/rooms/room_pins_api/pins/%d", seq4), delRes.DelegationKey, nil); c != http.StatusForbidden {
+				t.Fatalf("expected 403 for delegated token unpin, got %d %s", c, body)
+			}
+			if c, body := h.doReq(http.MethodDelete, fmt.Sprintf("/v1/rooms/room_pins_api/pins/%d", seq4), aliceTok, nil); c != http.StatusForbidden {
+				t.Fatalf("expected 403 for non-admin member unpin, got %d %s", c, body)
+			}
+
+			// 7. Authoring Bot unpins its own seq2 -> 200, WS update count=2, 0 LastSeq growth.
+			c, unpinRaw := h.doReq(http.MethodDelete, fmt.Sprintf("/v1/rooms/room_pins_api/pins/%d", seq2), pinBot.BotKey, nil)
+			if c != http.StatusOK {
+				t.Fatalf("bot unpin seq2 failed: %d %s", c, unpinRaw)
+			}
+			_ = json.Unmarshal(unpinRaw, &pinResp)
+			if len(pinResp.PinnedMessages) != 2 || pinResp.PinnedMessages[0].Seq != seq4 || pinResp.PinnedMessages[1].Seq != seq3 {
+				t.Fatalf("expected [seq4, seq3] after bot unpin, got %+v", pinResp.PinnedMessages)
+			}
+			readWSPinUpdate(2)
+
+			// 8. Admin unpins seq3 -> [seq4], still 0 LastSeq growth.
+			if c, body := h.doReq(http.MethodDelete, fmt.Sprintf("/v1/rooms/room_pins_api/pins/%d", seq3), adminTok, nil); c != http.StatusOK {
+				t.Fatalf("admin unpin seq3 failed: %d %s", c, body)
+			}
+			readWSPinUpdate(1)
+			c, syncBeforeRecallRaw := h.doReq(http.MethodGet, "/v1/rooms/room_pins_api/sync?after=0", aliceTok, nil)
+			if c != http.StatusOK {
+				t.Fatalf("sync before recall failed: %d %s", c, syncBeforeRecallRaw)
+			}
+			var syncBeforeRecall domain.RoomSyncResponse
+			_ = json.Unmarshal(syncBeforeRecallRaw, &syncBeforeRecall)
+			if syncBeforeRecall.Room.LastSeq != seqBefore {
+				t.Fatalf("expected 0 LastSeq growth after unpin (%d), got %d", seqBefore, syncBeforeRecall.Room.LastSeq)
+			}
+
+			// 9. Recalling pinned seq4 auto-unpins it and broadcasts WS room.pins_updated with 0 pins.
+			if c, body := h.doReq(http.MethodPost, fmt.Sprintf("/v1/rooms/room_pins_api/events/%d/recall", seq4), adminTok, map[string]any{}); c != http.StatusOK {
+				t.Fatalf("recall seq4 failed: %d %s", c, body)
+			}
+			readWSPinUpdate(0)
+
+			c, syncFinalRaw := h.doReq(http.MethodGet, "/v1/rooms/room_pins_api/sync?after=0", aliceTok, nil)
+			if c != http.StatusOK {
+				t.Fatalf("sync final failed: %d %s", c, syncFinalRaw)
+			}
+			var syncFinal domain.RoomSyncResponse
+			_ = json.Unmarshal(syncFinalRaw, &syncFinal)
+			if len(syncFinal.Room.PinnedMessages) != 0 {
+				t.Fatalf("expected 0 pinned_messages after recall, got %+v", syncFinal.Room.PinnedMessages)
+			}
+		})
+	}
+}
+
+func TestHTTPExpiresAtMsTTL(t *testing.T) {
+	for _, driver := range []string{"memory", "pebble"} {
+		t.Run(driver, func(t *testing.T) {
+			h := newTestHarnessWithDriver(t, driver)
+			adminTok := h.issueHuman("u_admin", "Admin")
+			aliceTok := h.issueHuman("u_alice", "Alice")
+
+			if c, body := h.doReq(http.MethodPost, "/v1/rooms", adminTok, domain.Room{
+				RoomID: "room_ttl_api",
+				Name:   "TTL API Room",
+				Members: []domain.RoomMember{
+					{ID: "u_admin", Name: "Admin", Kind: domain.ActorHuman, IsAdmin: true},
+					{ID: "u_alice", Name: "Alice", Kind: domain.ActorHuman},
+				},
+			}); c != http.StatusCreated {
+				t.Fatalf("create room: %d %s", c, body)
+			}
+
+			// 1. Post inline a2ui message with 120ms TTL
+			expMs := time.Now().Add(120 * time.Millisecond).UnixMilli()
+			c, raw := h.doReq(http.MethodPost, "/v1/rooms/room_ttl_api/events", adminTok, map[string]any{
+				"text": "temporary poll",
+				"a2ui": map[string]any{
+					"expires_at_ms": expMs,
+					"template": map[string]any{
+						"type": "Column",
+						"children": []any{
+							map[string]any{"type": "Text", "value": "Poll"},
+						},
+					},
+					"data": map[string]any{"votes": 0},
+				},
+			})
+			if c != http.StatusOK {
+				t.Fatalf("post inline a2ui: %d %s", c, raw)
+			}
+			var postResp struct {
+				Events []domain.RoomEvent `json:"events"`
+			}
+			_ = json.Unmarshal(raw, &postResp)
+			seq := postResp.Events[0].Seq
+
+			// 2. Pin with 120ms TTL
+			c, pinRaw := h.doReq(http.MethodPost, "/v1/rooms/room_ttl_api/pins", adminTok, map[string]any{
+				"seq":           seq,
+				"label":         "临时投票",
+				"expires_at_ms": expMs,
+			})
+			if c != http.StatusOK {
+				t.Fatalf("pin with expires_at_ms: %d %s", c, pinRaw)
+			}
+
+			// Wait for expiry
+			time.Sleep(160 * time.Millisecond)
+
+			// 3. SyncRoom hides expired pin
+			c, syncRaw := h.doReq(http.MethodGet, "/v1/rooms/room_ttl_api/sync?after=0", aliceTok, nil)
+			if c != http.StatusOK {
+				t.Fatalf("sync after expiry: %d %s", c, syncRaw)
+			}
+			var syncResp domain.RoomSyncResponse
+			_ = json.Unmarshal(syncRaw, &syncResp)
+			if len(syncResp.Room.PinnedMessages) != 0 {
+				t.Fatalf("expected 0 active pins after expiry, got %+v", syncResp.Room.PinnedMessages)
+			}
+
+			// 4. Action on expired inline a2ui returns ErrCardExpired
+			c, actRaw := h.doReq(http.MethodPost, fmt.Sprintf("/v1/rooms/room_ttl_api/events/%d/action", seq), aliceTok, map[string]any{
+				"action": "vote",
+			})
+			if c != http.StatusBadRequest || !strings.Contains(string(actRaw), domain.ErrCardExpired.Error()) {
+				t.Fatalf("expected 400 card expired for expired inline a2ui action, got %d %s", c, actRaw)
+			}
+		})
+	}
+}

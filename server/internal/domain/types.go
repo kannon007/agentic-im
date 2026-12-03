@@ -113,11 +113,14 @@ const (
 	EventAgentTaskQueued      EventKind = "agent.task_queued"
 	EventA2UICardCreated      EventKind = "a2ui.card_created"
 	EventA2UICardAnswered     EventKind = "a2ui.card_answered"
+	EventA2UIMessageAction    EventKind = "a2ui.message_action"
+	EventA2UIMessagePatched   EventKind = "a2ui.message_patched"
 	EventAppInstalled         EventKind = "app.installed"
 	EventAppUpgraded          EventKind = "app.upgraded"
 	EventAppRolledBack        EventKind = "app.rolled_back"
 	EventAppStatePatched      EventKind = "app.state_patched"
 	EventAppStateReverted     EventKind = "app.state_reverted"
+	EventRoomPinsUpdated      EventKind = "room.pins_updated"
 	EventSystemNotice         EventKind = "system.notice"
 	EventCircuitBroken        EventKind = "system.circuit_broken"
 )
@@ -294,13 +297,21 @@ type AppRBAC struct {
 	Delete []string `json:"delete"`
 }
 
+type AppSortConfig struct {
+	Field string `json:"field"`
+	Order string `json:"order,omitempty"`
+	Type  string `json:"type,omitempty"`
+}
+
 type AppSurface struct {
-	Layout            string   `json:"layout"`
-	GroupByField      string   `json:"group_by_field"`
-	PrimaryTitleField string   `json:"primary_title_field"`
-	BadgeFields       []string `json:"badge_fields,omitempty"`
-	SummaryField      string   `json:"summary_field,omitempty"`
-	A2UICardCatalog   []string `json:"a2ui_card_catalog,omitempty"`
+	Layout            string         `json:"layout"`
+	GroupByField      string         `json:"group_by_field"`
+	PrimaryTitleField string         `json:"primary_title_field"`
+	BadgeFields       []string       `json:"badge_fields,omitempty"`
+	SummaryField      string         `json:"summary_field,omitempty"`
+	A2UICardCatalog   []string       `json:"a2ui_card_catalog,omitempty"`
+	SortBy            *AppSortConfig `json:"sort_by,omitempty"`
+	ItemTemplate      map[string]any `json:"item_template,omitempty"`
 }
 
 type ExternalWebConfig struct {
@@ -341,6 +352,7 @@ type AppEntity struct {
 	Fields      map[string]any `json:"fields"`
 	SourceSeq   int64          `json:"source_seq"`
 	UpdatedAtMs int64          `json:"updated_at_ms"`
+	ExpiresAtMs int64          `json:"expires_at_ms,omitempty"`
 	Version     int            `json:"version"`
 }
 
@@ -386,23 +398,34 @@ type RoomPreference struct {
 	UpdatedAtMs int64  `json:"updated_at_ms"`
 }
 
+type PinnedMessage struct {
+	Seq          int64  `json:"seq"`
+	Label        string `json:"label"`
+	PinnedBy     string `json:"pinned_by"`
+	PinnedByName string `json:"pinned_by_name,omitempty"`
+	PinnedAtMs   int64  `json:"pinned_at_ms"`
+	ExpiresAtMs  int64  `json:"expires_at_ms,omitempty"`
+}
+
 type Room struct {
-	WorkspaceID    string                 `json:"workspace_id"`
-	RoomID         string                 `json:"room_id"`
-	Name           string                 `json:"name"`
-	Subtitle       string                 `json:"subtitle"`
-	OwnerID        string                 `json:"owner_id,omitempty"`
-	AvatarText     string                 `json:"avatar_text,omitempty"`
-	AvatarURL      string                 `json:"avatar_url,omitempty"`
-	Announcement   string                 `json:"announcement,omitempty"`
-	InviteCode     string                 `json:"invite_code,omitempty"`
-	Dissolved      bool                   `json:"dissolved,omitempty"`
-	IsDM           bool                   `json:"is_dm,omitempty"`
-	Members        []RoomMember           `json:"members"`
-	Apps           map[string]AppSpec     `json:"apps"`
-	AppEntities    map[string][]AppEntity `json:"app_entities"`
-	LastSeq        int64                  `json:"last_seq"`
-	LastVisibleSeq int64                  `json:"last_visible_seq"`
+	WorkspaceID    string                   `json:"workspace_id"`
+	RoomID         string                   `json:"room_id"`
+	Name           string                   `json:"name"`
+	Subtitle       string                   `json:"subtitle"`
+	OwnerID        string                   `json:"owner_id,omitempty"`
+	AvatarText     string                   `json:"avatar_text,omitempty"`
+	AvatarURL      string                   `json:"avatar_url,omitempty"`
+	Announcement   string                   `json:"announcement,omitempty"`
+	InviteCode     string                   `json:"invite_code,omitempty"`
+	Dissolved      bool                     `json:"dissolved,omitempty"`
+	IsDM           bool                     `json:"is_dm,omitempty"`
+	Members        []RoomMember             `json:"members"`
+	Apps           map[string]AppSpec       `json:"apps"`
+	AppEntities    map[string][]AppEntity   `json:"app_entities"`
+	MessageA2UI    map[int64]map[string]any `json:"message_a2ui,omitempty"`
+	PinnedMessages []PinnedMessage          `json:"pinned_messages,omitempty"`
+	LastSeq        int64                    `json:"last_seq"`
+	LastVisibleSeq int64                    `json:"last_visible_seq"`
 }
 
 // EffectiveRoomOwner returns Room.OwnerID or falls back to the first IsAdmin human member,

@@ -258,14 +258,14 @@ class _MountWebAppDialogState extends State<_MountWebAppDialog> {
           ProtoFormField(
             label: '应用名称',
             controller: _nameCtrl,
-            hintText: '应用名称，例如：露营营地地图',
+            hintText: '应用名称，例如：团队看板',
             autofocus: true,
           ),
           const SizedBox(height: 12),
           ProtoFormField(
             label: '外部应用链接',
             controller: _urlCtrl,
-            hintText: 'https://camp.example.com/map',
+            hintText: 'https://app.example.com',
           ),
           const SizedBox(height: 18),
           ProtoModalFooter(

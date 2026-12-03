@@ -17,6 +17,8 @@ import 'package:open_im_client/ui/chat/chat_stream_view.dart';
 import 'package:open_im_client/ui/widgets/avatar_badge.dart';
 import 'package:open_im_client/ui/widgets/http_safe_selection_area.dart';
 
+import 'test_fixtures.dart';
+
 void main() {
   String? lastCopiedText;
 
@@ -63,7 +65,7 @@ void main() {
 
   testWidgets('Desktop 1280x800 renders rail, sidebar, and WeChat-clean bubbles',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     await pumpAtSize(tester, store, const Size(1280, 800));
 
     // Sidebar filter pills and seeded conversations
@@ -94,7 +96,7 @@ void main() {
   testWidgets(
       'Mobile 390x844 hides bottom nav inside conversation, opens Action Sheet & filters external_web from collect picker',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     store.selectRoom('room_weekend');
     await pumpAtSize(tester, store, const Size(390, 844));
 
@@ -130,7 +132,7 @@ void main() {
   testWidgets(
       'Zero-exfil Markdown image rendering blocks NetworkImage and displays safe chip',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     await pumpAtSize(tester, store, const Size(1280, 800));
 
     await store.sendMessage(
@@ -155,7 +157,7 @@ void main() {
   testWidgets(
       'Streaming bubble shows stop button and transitions to stopped state',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     store.selectRoom('dm_mac_assistant');
     await pumpAtSize(tester, store, const Size(1280, 800));
 
@@ -182,7 +184,7 @@ void main() {
   testWidgets(
       'Multi-app header, top-tab drawer switching, external_web trust banner & declarative undo',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     store.selectRoom('room_weekend');
     await pumpAtSize(tester, store, const Size(1280, 800));
 
@@ -230,8 +232,28 @@ void main() {
     expect(find.text('买矿泉水 30 元'), findsNothing);
     expect(find.textContaining('烧烤食材与炭火采购'), findsOneWidget);
 
-    // Verify v2 upgrade and 1-click rollback in declarative drawer
-    store.upgradeAppVersion('camp-split');
+    // Verify v2 state and 1-click rollback in declarative drawer
+    final weekendRoom = store.rooms['room_weekend']!;
+    final campApp = weekendRoom.apps['camp-split']!;
+    store.rooms['room_weekend'] = weekendRoom.copyWith(
+      apps: {
+        ...weekendRoom.apps,
+        'camp-split': campApp.copyWith(
+          version: 2,
+          extraFields: const ['截止时间'],
+        ),
+      },
+      versionHistory: {
+        ...weekendRoom.versionHistory,
+        'camp-split': [
+          AppSpecSnapshot(
+            version: 1,
+            extraFields: List<String>.from(campApp.extraFields),
+          ),
+        ],
+      },
+    );
+    store.openAppDrawer('camp-split');
     await tester.pumpAndSettle();
     expect(find.text('v2'), findsOneWidget);
     expect(find.text('回滚上版'), findsOneWidget);
@@ -243,7 +265,7 @@ void main() {
 
   testWidgets('A2UI Owner-Gate enforces expired state and owner-only access',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     store.selectRoom('room_team_dev');
     // Inject an expired Owner-Gate card
     final room = store.rooms['room_team_dev']!;
@@ -287,7 +309,7 @@ void main() {
   testWidgets(
       'Assistant center cascading switches & non-admin read-only group settings',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     await pumpAtSize(tester, store, const Size(1280, 800));
 
     // Navigate to Assistant & Delegation center
@@ -340,7 +362,7 @@ void main() {
 
   testWidgets('Account popover, friend DM tab, emoji picker & media cards work cleanly',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     await pumpAtSize(tester, store, const Size(1280, 800));
 
     // Open account popover by tapping bottom-left user avatar
@@ -380,7 +402,7 @@ void main() {
   testWidgets(
       'Phase C: image Lightbox, video player, PDF download, voice bubble & upload retry banner',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     await pumpAtSize(tester, store, const Size(1280, 800));
 
     // 1x1 valid PNG bytes for Lightbox rendering
@@ -532,7 +554,7 @@ void main() {
         httpClient: mockHttp,
       ),
       liveSyncEnabled: true,
-      seedInitialData: false,
+      currentUserId: 'u_me',
     );
     store.isAuthenticated = true;
     store.rooms['r_up'] = const RoomState(
@@ -568,7 +590,7 @@ void main() {
 
   testWidgets('Draft bar edit/dismiss/send and via_agent_id badge render cleanly',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     store.selectRoom('room_team_dev');
     await pumpAtSize(tester, store, const Size(1280, 800));
 
@@ -670,7 +692,7 @@ void main() {
 
   testWidgets('Bot cards expose one-click connect command and connectivity diagnostic',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     await pumpAtSize(tester, store, const Size(1280, 800));
 
     await tester.tap(find.byTooltip('助手与托管'));
@@ -740,7 +762,7 @@ void main() {
         httpClient: mockHttp,
       ),
       liveSyncEnabled: true,
-      seedInitialData: false,
+      currentUserId: 'u_me',
     );
     await pumpAtSize(tester, store, const Size(1280, 800));
 
@@ -827,7 +849,7 @@ void main() {
         httpClient: mockHttp,
       ),
       liveSyncEnabled: true,
-      seedInitialData: false,
+      currentUserId: 'u_me',
     );
     store.isAuthenticated = true;
     store.actorId = 'u_alice';
@@ -892,7 +914,7 @@ void main() {
   testWidgets(
       'Phase D: hover does nothing & single right-click opens horizontal pill cleanly',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     await pumpAtSize(tester, store, const Size(1280, 800));
 
     // Measure self bubble width BEFORE hover
@@ -1016,7 +1038,7 @@ void main() {
 
   testWidgets('Phase D Mobile: tap bubble opens bottom action sheet cleanly at 390x844',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     await pumpAtSize(tester, store, const Size(390, 844));
 
     final selfBubble = find.text('去！我已经把装备清单理好了，随时可以出发');
@@ -1106,11 +1128,11 @@ void main() {
     final store = AppStore(
       apiClient: OpenImApiClient(httpClient: mockHttp),
       liveSyncEnabled: true,
-      seedInitialData: false,
+      currentUserId: 'u_me',
     );
     store.isAuthenticated = true;
-    store.users['u_me'] = kDemoUsers['u_me']!;
-    store.users['u_alice'] = kDemoUsers['u_alice']!;
+    store.users['u_me'] = kTestUsers['u_me']!;
+    store.users['u_alice'] = kTestUsers['u_alice']!;
     store.rooms['r_long'] = RoomState(
       roomId: 'r_long',
       type: RoomType.group,
@@ -1243,7 +1265,7 @@ void main() {
   testWidgets(
       'Phase E TE.1: Contacts modal search, friend request accept/reject, alias & blocklist UI',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     store.incomingFriendRequests = const [
       FriendRequestEntry(
         requestId: 'req_in_1',
@@ -1293,7 +1315,7 @@ void main() {
   testWidgets(
       'Phase E TE.2: Group governance drawer, announcement banner, invite code & dissolved state',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     store.selectRoom('room_team_dev');
     await pumpAtSize(tester, store, const Size(1280, 800));
 
@@ -1355,7 +1377,7 @@ void main() {
   testWidgets(
       'Phase E TE.3: Pin/mute, typing indicator, code block copy, safe links & CSV/MD export',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     store.selectRoom('room_team_dev');
     await pumpAtSize(tester, store, const Size(1280, 800));
 
@@ -1418,7 +1440,7 @@ void main() {
   testWidgets(
       'Phase G PG.1: Generic HTML upload, card render, sandbox theater & reload across desktop and mobile',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     store.selectRoom('room_team_dev');
     await pumpAtSize(tester, store, const Size(1280, 800));
 
@@ -1507,7 +1529,7 @@ void main() {
   testWidgets(
       'Phase G PG.3: Playable URL modal validates scheme, renders URL card & opens external sandbox',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     store.selectRoom('room_team_dev');
     await pumpAtSize(tester, store, const Size(1280, 800));
 
@@ -1590,7 +1612,7 @@ void main() {
   testWidgets(
       'Phase G PG.2: Poster artifact renders Image.memory and >2 MiB HTML falls back to file bubble',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     store.selectRoom('room_team_dev');
     await pumpAtSize(tester, store, const Size(1280, 800));
 
@@ -1638,7 +1660,7 @@ void main() {
   testWidgets(
       'Invite link & selectable code render in GroupSettingsDrawer',
       (WidgetTester tester) async {
-    final previewStore = AppStore();
+    final previewStore = createSeededTestStore();
     previewStore.selectRoom('room_team_dev');
     await pumpAtSize(tester, previewStore, const Size(1280, 800));
     await tester.tap(find.byTooltip('群设置与 Bot 权限'));
@@ -1741,7 +1763,7 @@ void main() {
         httpClient: mockHttp,
       ),
       liveSyncEnabled: true,
-      seedInitialData: false,
+      currentUserId: 'u_me',
     );
     liveStore.setPendingRoomInviteCode('JOIN999');
     await pumpAtSize(tester, liveStore, const Size(1280, 800));
@@ -1777,7 +1799,7 @@ void main() {
   testWidgets(
       'Consecutive chat messages render dual-side avatars and fallback initials without hiding gutters',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     store.rooms['room_team_dev'] = store.rooms['room_team_dev']!.copyWith(
       members: const ['u_me', 'u_alice', 'u_ghost'],
       messages: const [
@@ -1861,7 +1883,7 @@ void main() {
   testWidgets(
       'Chat messages are mouse-selectable, copyable with Ctrl+C via HttpSafeSelectionArea, and disable selection in multi-select mode',
       (WidgetTester tester) async {
-    final store = AppStore();
+    final store = createSeededTestStore();
     store.rooms['room_team_dev'] = store.rooms['room_team_dev']!.copyWith(
       members: const ['u_me', 'u_alice'],
       messages: const [

@@ -8,6 +8,7 @@ Widget buildPlayableHtmlPlayerImpl({
   String? htmlContent,
   String? sourceUrl,
   required String title,
+  void Function(String text)? onDraftShare,
 }) {
   final isUrl = sourceUrl != null && sourceUrl.trim().isNotEmpty;
   final hostLabel = isUrl ? playableUrlHostLabel(sourceUrl) : '';
