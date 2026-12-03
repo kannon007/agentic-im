@@ -52,18 +52,11 @@ File _uniqueTargetFile(Directory dir, String filename) {
 Future<PickedMediaFile?> pickMediaFileImpl({required String accept}) async {
   if (_isFlutterTest) return null;
   try {
-    final result = await FilePicker.platform.pickFiles(
+    final picked = await FilePicker.pickFile(
       type: _fileTypeForAccept(accept),
-      withData: true,
     );
-    if (result == null || result.files.isEmpty) return null;
-    final picked = result.files.first;
-    Uint8List? bytes = picked.bytes;
-    final path = picked.path;
-    if (bytes == null && path != null && path.isNotEmpty) {
-      bytes = await File(path).readAsBytes();
-    }
-    if (bytes == null) return null;
+    if (picked == null) return null;
+    final bytes = await picked.readAsBytes();
     final rawName = picked.name.trim();
     final filename = rawName.isNotEmpty
         ? rawName
@@ -89,15 +82,19 @@ String? createMediaBlobUrlImpl(Uint8List bytes, String mimeType) => null;
 
 void revokeMediaBlobUrlImpl(String url) {}
 
-Future<void> _saveFileAsync(Uint8List bytes, String filename) async {
+Future<void> _saveFileAsync(
+  Uint8List bytes,
+  String filename,
+  String mimeType,
+) async {
   try {
     final safeName = _sanitizeFilename(filename);
     if (_isDesktop) {
-      final outputPath = await FilePicker.platform.saveFile(
+      await FilePicker.saveFile(
         fileName: safeName,
+        bytes: bytes,
+        mimeType: mimeType.isNotEmpty ? mimeType : 'application/octet-stream',
       );
-      if (outputPath == null || outputPath.isEmpty) return;
-      await File(outputPath).writeAsBytes(bytes, flush: true);
       return;
     }
     Directory? dir;
@@ -120,7 +117,7 @@ bool triggerBrowserDownloadImpl(
   String mimeType,
 ) {
   if (_isFlutterTest) return false;
-  unawaited(_saveFileAsync(bytes, filename));
+  unawaited(_saveFileAsync(bytes, filename, mimeType));
   return true;
 }
 
