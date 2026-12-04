@@ -10,10 +10,19 @@ class _ComposerArea extends StatelessWidget {
     required this.draft,
     required this.replyTarget,
     required this.activeQuickMenu,
+    required this.isMentionPickerOpen,
+    required this.mentionCandidates,
+    required this.mentionSelectedIndex,
     required this.isRecordingVoice,
     required this.recordingDurationMs,
     required this.onToggleMenu,
     required this.onCloseMenu,
+    required this.onToggleMentionPicker,
+    required this.onDismissMentionPicker,
+    required this.onSelectMention,
+    required this.onMoveMentionSelection,
+    required this.onAcceptMentionSelection,
+    required this.onHoverMentionIndex,
     required this.onSend,
     required this.onInsertText,
     required this.onPickMedia,
@@ -31,10 +40,19 @@ class _ComposerArea extends StatelessWidget {
   final DraftSuggestion? draft;
   final RoomMessage? replyTarget;
   final _QuickMenuType? activeQuickMenu;
+  final bool isMentionPickerOpen;
+  final List<MentionCandidate> mentionCandidates;
+  final int mentionSelectedIndex;
   final bool isRecordingVoice;
   final int recordingDurationMs;
   final void Function(_QuickMenuType type) onToggleMenu;
   final VoidCallback onCloseMenu;
+  final VoidCallback onToggleMentionPicker;
+  final VoidCallback onDismissMentionPicker;
+  final ValueChanged<MentionCandidate> onSelectMention;
+  final ValueChanged<int> onMoveMentionSelection;
+  final VoidCallback onAcceptMentionSelection;
+  final ValueChanged<int> onHoverMentionIndex;
   final VoidCallback onSend;
   final void Function(String value, {bool append}) onInsertText;
   final void Function(String accept) onPickMedia;
@@ -404,7 +422,18 @@ class _ComposerArea extends StatelessWidget {
                 ],
               ),
             ),
-          if (activeQuickMenu != null)
+          if (isMentionPickerOpen)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: ChatMentionPicker(
+                candidates: mentionCandidates,
+                selectedIndex: mentionSelectedIndex,
+                onSelect: onSelectMention,
+                onClose: onDismissMentionPicker,
+                onHoverIndex: onHoverMentionIndex,
+              ),
+            )
+          else if (activeQuickMenu != null)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: _QuickMenuPopup(
@@ -443,7 +472,8 @@ class _ComposerArea extends StatelessWidget {
                 _ComposerToolButton(
                   icon: LinearIconKind.at,
                   tooltip: '提及成员或 Bot (@)',
-                  onTap: () => onToggleMenu(_QuickMenuType.at),
+                  active: isMentionPickerOpen,
+                  onTap: onToggleMentionPicker,
                 ),
                 _ComposerToolButton(
                   icon: LinearIconKind.smile,
@@ -473,8 +503,48 @@ class _ComposerArea extends StatelessWidget {
                     child: Focus(
                       skipTraversal: true,
                       onKeyEvent: (node, event) {
+                        final composing = isImeComposing(controller.value);
+                        if (isMentionPickerOpen && !composing) {
+                          final key = event.logicalKey;
+                          if (event is KeyDownEvent ||
+                              event is KeyRepeatEvent) {
+                            if (key == LogicalKeyboardKey.arrowDown) {
+                              onMoveMentionSelection(1);
+                              return KeyEventResult.handled;
+                            }
+                            if (key == LogicalKeyboardKey.arrowUp) {
+                              onMoveMentionSelection(-1);
+                              return KeyEventResult.handled;
+                            }
+                          }
+                          if (event is KeyDownEvent) {
+                            if ((key == LogicalKeyboardKey.enter ||
+                                    key == LogicalKeyboardKey.numpadEnter) &&
+                                !HardwareKeyboard.instance.isShiftPressed) {
+                              if (mentionCandidates.isNotEmpty) {
+                                onAcceptMentionSelection();
+                              } else {
+                                onDismissMentionPicker();
+                              }
+                              return KeyEventResult.handled;
+                            }
+                            if (key == LogicalKeyboardKey.tab) {
+                              if (mentionCandidates.isNotEmpty) {
+                                onAcceptMentionSelection();
+                                return KeyEventResult.handled;
+                              }
+                            }
+                            if (key == LogicalKeyboardKey.escape) {
+                              onDismissMentionPicker();
+                              return KeyEventResult.handled;
+                            }
+                          }
+                        }
                         if (event is KeyDownEvent &&
-                            event.logicalKey == LogicalKeyboardKey.enter &&
+                            !composing &&
+                            (event.logicalKey == LogicalKeyboardKey.enter ||
+                                event.logicalKey ==
+                                    LogicalKeyboardKey.numpadEnter) &&
                             !HardwareKeyboard.instance.isShiftPressed) {
                           onSend();
                           return KeyEventResult.handled;

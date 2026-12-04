@@ -11,13 +11,14 @@ import '../../state/app_store.dart';
 import '../../theme/app_theme.dart';
 import '../widgets/avatar_badge.dart';
 import '../widgets/proto_modal.dart';
+import 'chat_mention_picker.dart';
 import 'chat_stream_view.dart';
 
 part 'chat_header.dart';
 part 'chat_composer.dart';
 part 'chat_composer_menus.dart';
 
-enum _QuickMenuType { attach, at, emoji, slash }
+enum _QuickMenuType { attach, emoji, slash }
 
 class ChatStage extends StatefulWidget {
   const ChatStage({
@@ -50,6 +51,7 @@ class _ChatStageState extends State<ChatStage> {
   late String _boundRoomId;
   late int _lastDraftRevision;
   bool _restoringDraft = false;
+  final MentionPickerController _mentionCtrl = MentionPickerController();
 
   @override
   void initState() {
@@ -63,6 +65,7 @@ class _ChatStageState extends State<ChatStage> {
         selection: TextSelection.collapsed(offset: initialDraft.length),
       );
     }
+    _mentionCtrl.lastText = _inputCtrl.text;
     _inputCtrl.addListener(_onInputChanged);
     widget.store.addListener(_syncRoomDraftIfChanged);
     _disposeDropAndPaste = registerDropAndPaste(
@@ -89,6 +92,20 @@ class _ChatStageState extends State<ChatStage> {
     if (_restoringDraft) return;
     widget.store.setRoomComposerDraft(_boundRoomId, _inputCtrl.text);
     widget.store.notifyComposerTyping(_boundRoomId, _inputCtrl.text);
+    final res = _mentionCtrl.syncInput(
+      _inputCtrl.value,
+      store: widget.store,
+      room: widget.store.activeRoom,
+    );
+    if (res.closeOtherMenus) _quickMenu = null;
+    if (res.changed && mounted) setState(() {});
+  }
+
+  void _selectMentionCandidate(MentionCandidate candidate) {
+    final nextValue = _mentionCtrl.accept(_inputCtrl.value, candidate);
+    _inputCtrl.value = nextValue;
+    setState(() => _quickMenu = null);
+    _inputFocus.requestFocus();
   }
 
   void _syncRoomDraftIfChanged() {
@@ -113,6 +130,9 @@ class _ChatStageState extends State<ChatStage> {
       );
       _restoringDraft = false;
     }
+    final hadMention =
+        _mentionCtrl.hasActiveSession || _mentionCtrl.dismissedAtOffset != null;
+    _mentionCtrl.reset(currentText: _inputCtrl.text);
     if (draftForced && mounted) {
       _inputFocus.requestFocus();
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -121,7 +141,7 @@ class _ChatStageState extends State<ChatStage> {
         }
       });
     }
-    if (_quickMenu != null && mounted) {
+    if ((_quickMenu != null || hadMention) && mounted) {
       setState(() => _quickMenu = null);
     }
   }
@@ -229,6 +249,7 @@ class _ChatStageState extends State<ChatStage> {
   void _send() {
     final text = _inputCtrl.text.trim();
     if (text.isEmpty) return;
+    _mentionCtrl.reset();
     _inputCtrl.clear();
     setState(() => _quickMenu = null);
     widget.store.sendMessage(text);
@@ -236,6 +257,7 @@ class _ChatStageState extends State<ChatStage> {
 
   void _insertText(String value, {bool append = false}) {
     final nextText = append ? '${_inputCtrl.text}$value' : value;
+    _mentionCtrl.reset(currentText: nextText);
     _inputCtrl.text = nextText;
     _inputCtrl.selection = TextSelection.collapsed(offset: nextText.length);
     setState(() => _quickMenu = null);
@@ -263,6 +285,10 @@ class _ChatStageState extends State<ChatStage> {
     final replyTarget = store.replyToSeq != null
         ? room.messages.where((m) => m.seq == store.replyToSeq).firstOrNull
         : null;
+    final mentionCandidates = _mentionCtrl.visibleCandidates(store, room);
+    final isMentionPickerOpen = _mentionCtrl.isOpenFor(mentionCandidates);
+    final clampedMentionIndex =
+        _mentionCtrl.clampedIndex(mentionCandidates.length);
 
     return ColoredBox(
       color: AppColors.bgChatCanvas,
@@ -316,14 +342,48 @@ class _ChatStageState extends State<ChatStage> {
                   draft: draft,
                   replyTarget: replyTarget,
                   activeQuickMenu: _quickMenu,
+                  isMentionPickerOpen: isMentionPickerOpen,
+                  mentionCandidates: mentionCandidates,
+                  mentionSelectedIndex: clampedMentionIndex,
                   isRecordingVoice: _isRecordingVoice,
                   recordingDurationMs: _recordingDurationMs,
                   onToggleMenu: (type) {
                     setState(() {
+                      _mentionCtrl.dismiss();
                       _quickMenu = _quickMenu == type ? null : type;
                     });
                   },
                   onCloseMenu: () => setState(() => _quickMenu = null),
+                  onToggleMentionPicker: () {
+                    setState(() {
+                      _quickMenu = null;
+                      _mentionCtrl.toggleManual(_inputCtrl.value);
+                    });
+                    if (_mentionCtrl.hasActiveSession) {
+                      _inputFocus.requestFocus();
+                    }
+                  },
+                  onDismissMentionPicker: () =>
+                      setState(() => _mentionCtrl.dismiss()),
+                  onSelectMention: _selectMentionCandidate,
+                  onMoveMentionSelection: (delta) => setState(
+                    () => _mentionCtrl.moveSelection(
+                      delta,
+                      mentionCandidates.length,
+                    ),
+                  ),
+                  onAcceptMentionSelection: () {
+                    if (mentionCandidates.isNotEmpty) {
+                      _selectMentionCandidate(
+                        mentionCandidates[clampedMentionIndex],
+                      );
+                    }
+                  },
+                  onHoverMentionIndex: (idx) {
+                    if (_mentionCtrl.selectedIndex != idx) {
+                      setState(() => _mentionCtrl.selectedIndex = idx);
+                    }
+                  },
                   onSend: _send,
                   onInsertText: (v, {bool append = false}) =>
                       _insertText(v, append: append),

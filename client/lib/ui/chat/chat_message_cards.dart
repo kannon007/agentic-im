@@ -328,7 +328,9 @@ class _StreamingRow extends StatelessWidget {
                       ),
                       Flexible(
                         child: ZeroExfilMarkdownText(
-                          text: stream.currentText,
+                          text: sanitizeStreamingDisplayText(
+                            stream.currentText,
+                          ),
                           isSelf: false,
                           onTapBlockedImageUrl: (url) => store.showToast(
                             '已拦截外部图片自动加载，完整地址：$url',

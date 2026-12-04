@@ -690,7 +690,7 @@ void main() {
     expect(find.textContaining('allow_lan_http'), findsOneWidget);
   });
 
-  testWidgets('Bot cards expose one-click connect command and connectivity diagnostic',
+  testWidgets('Bot cards expose one-click connect guide Markdown and connectivity diagnostic',
       (WidgetTester tester) async {
     final store = createSeededTestStore();
     await pumpAtSize(tester, store, const Size(1280, 800));
@@ -699,12 +699,25 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('刷新连通状态'), findsOneWidget);
-    expect(find.text('一键复制接入命令'), findsWidgets);
+    expect(find.text('一键复制接入指南'), findsWidgets);
     expect(find.text('连通诊断'), findsWidgets);
 
-    await tester.tap(find.text('一键复制接入命令').first);
+    final firstBot = store.myBots.first;
+    final guide = store.buildBotConnectGuide(firstBot);
+    expect(guide, contains('# AgenticIM Bot 接入指南（${firstBot.name}）'));
+    expect(guide, contains('`${firstBot.botId}`'));
+    expect(guide, contains('ws://127.0.0.1:8090/v1/ws?workspace_id=ws_default'));
+    expect(guide, contains('agentic-bridge daemon'));
+    expect(guide, contains('/v1/rooms/{roomId}/events'));
+    expect(guide, contains('/v1/bots/${firstBot.botId}/ack'));
+    expect(guide, contains('is_owner == false'));
+
+    final keylessGuide = store.buildBotConnectGuide(firstBot.copyWith(botKey: ''));
+    expect(keylessGuide, contains('<YOUR_BOT_KEY>'));
+
+    await tester.tap(find.text('一键复制接入指南').first);
     await tester.pumpAndSettle();
-    expect(find.textContaining('已复制接入命令'), findsOneWidget);
+    expect(find.textContaining('已复制接入指南 Markdown'), findsOneWidget);
 
     await tester.tap(find.text('连通诊断').first);
     await tester.pumpAndSettle();

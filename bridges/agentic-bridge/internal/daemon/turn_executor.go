@@ -316,11 +316,15 @@ func (d *Daemon) executeMentionTurn(parentCtx context.Context, task queuedTask) 
 			if strings.TrimSpace(fullText) == "" {
 				return
 			}
+			displayText := protocol.SanitizeStreamText(fullText)
+			if strings.TrimSpace(displayText) == "" {
+				return
+			}
 			streamMu.Lock()
 			hasPartialText = true
-			curText = fullText
+			curText = displayText
 			streamMu.Unlock()
-			emitStream(false, fullText)
+			emitStream(false, displayText)
 		},
 	})
 

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show BrowserContextMenu;
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'services/open_im_client.dart';
 import 'services/session_storage.dart';
@@ -100,6 +101,12 @@ class _OpenImAppState extends State<OpenImApp> {
     return MaterialApp(
       title: 'AgenticIM',
       debugShowCheckedModeBanner: false,
+      locale: const Locale('zh', 'CN'),
+      supportedLocales: const <Locale>[
+        Locale('zh', 'CN'),
+        Locale('en', 'US'),
+      ],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: AppTheme.light(),
       home: OpenImShell(store: _ownedStore),
     );

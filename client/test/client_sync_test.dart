@@ -1070,10 +1070,12 @@ void main() {
         ),
       );
 
-      expect(
-        store.buildBotConnectCommand(store.bots.first),
-        'cd bridges/starter-bot && go run . -server http://127.0.0.1:8090 -bot-id bot_alpha -bot-key fresh_ephemeral_key_123',
-      );
+      final alphaGuide = store.buildBotConnectCommand(store.bots.first);
+      expect(alphaGuide, contains('# AgenticIM Bot 接入指南（Alpha Bot）'));
+      expect(alphaGuide, contains('http://127.0.0.1:8090'));
+      expect(alphaGuide, contains('ws://127.0.0.1:8090/v1/ws?workspace_id=ws_default'));
+      expect(alphaGuide, contains('bot_alpha'));
+      expect(alphaGuide, contains('fresh_ephemeral_key_123'));
 
       await store.refreshBotConnectivity(targetBotId: 'bot_alpha');
       final alpha = store.findBot('bot_alpha')!;
@@ -1082,10 +1084,11 @@ void main() {
       // Preserves fresh in-memory key when GET /v1/bots omits bot_key
       expect(alpha.botKey, 'fresh_ephemeral_key_123');
       // Existing bot without in-memory key uses <YOUR_BOT_KEY> placeholder
-      expect(
-        store.buildBotConnectCommand(beta),
-        'cd bridges/starter-bot && go run . -server http://127.0.0.1:8090 -bot-id bot_beta -bot-key <YOUR_BOT_KEY>',
-      );
+      final betaGuide = store.buildBotConnectCommand(beta);
+      expect(betaGuide, contains('# AgenticIM Bot 接入指南（Beta Bot）'));
+      expect(betaGuide, contains('http://127.0.0.1:8090'));
+      expect(betaGuide, contains('bot_beta'));
+      expect(betaGuide, contains('<YOUR_BOT_KEY>'));
       expect(store.toast?.text, contains('bot_alpha'));
       expect(store.toast?.text, contains('在线'));
     });

@@ -72,39 +72,6 @@ class _QuickMenuPopup extends StatelessWidget {
           ),
         );
       }
-    } else if (type == _QuickMenuType.at) {
-      final activeBots = room.botsInRoom
-          .map((rb) => store.findBot(rb.botId))
-          .where((b) => b != null && b.enabled)
-          .cast<BotAccount>()
-          .toList();
-      for (final b in activeBots) {
-        chips.add(
-          _QuickChip(
-            label: '@${b.name}',
-            onTap: () => onInsertText('@${b.name} '),
-          ),
-        );
-      }
-      for (final uid in room.members.where((id) => id != store.actorId)) {
-        final u = store.users[uid];
-        if (u != null) {
-          chips.add(
-            _QuickChip(
-              label: '@${u.shortName}',
-              onTap: () => onInsertText('@${u.shortName} '),
-            ),
-          );
-        }
-      }
-      if (chips.isEmpty) {
-        chips.add(
-          _QuickChip(
-            label: '当前会话无可提及对象',
-            onTap: onClose,
-          ),
-        );
-      }
     } else if (type == _QuickMenuType.slash) {
       if (room.type == RoomType.group) {
         if (room.isAdmin(store.actorId) && room.botsInRoom.isNotEmpty) {

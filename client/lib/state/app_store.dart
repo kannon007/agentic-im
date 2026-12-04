@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 
 import '../models/im_models.dart';
+import '../services/bot_connect_guide.dart';
 import '../services/clipboard_helper.dart';
 import '../services/open_im_client.dart';
 import '../services/playable_html_sanitizer.dart';

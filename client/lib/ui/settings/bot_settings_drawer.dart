@@ -133,8 +133,8 @@ class BotProfileDrawer extends StatelessWidget {
                             child: OutlinedButton(
                               onPressed: () => unawaited(
                                 store.copyWithToast(
-                                  store.buildBotConnectCommand(bot),
-                                  '已复制接入命令（${bot.botId}）',
+                                  store.buildBotConnectGuide(bot),
+                                  '已复制接入指南 Markdown（${bot.botId}），可粘贴给 Codex 等桌面 Agent',
                                 ),
                               ),
                               style: OutlinedButton.styleFrom(
@@ -152,7 +152,7 @@ class BotProfileDrawer extends StatelessWidget {
                                 ),
                               ),
                               child: const Text(
-                                '一键复制接入命令',
+                                '一键复制接入指南',
                                 style: TextStyle(fontSize: 11.5),
                               ),
                             ),

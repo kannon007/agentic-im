@@ -379,13 +379,18 @@ extension AppStoreBots on AppStore {
       ..addAll(merged);
   }
 
-  /// Builds a ready-to-run `starter-bot` CLI command for the given [bot].
-  /// Uses `<YOUR_BOT_KEY>` placeholder unless a fresh key was returned in-session.
-  String buildBotConnectCommand(BotAccount bot) {
-    final keyToken = bot.botKey.isNotEmpty ? bot.botKey : '<YOUR_BOT_KEY>';
-    final serverUrl = _apiClient.baseUrl;
-    return 'cd bridges/starter-bot && go run . -server $serverUrl -bot-id ${bot.botId} -bot-key $keyToken';
+  /// Builds a self-contained Markdown onboarding guide for desktop AI agents
+  /// (Codex, OpenClaw, Claude Code, etc.) pre-filled with this Bot's connection info.
+  String buildBotConnectGuide(BotAccount bot) {
+    return buildBotConnectGuideMarkdown(
+      bot: bot,
+      serverUrl: _apiClient.baseUrl,
+      workspaceId: _apiClient.workspaceId,
+    );
   }
+
+  /// Backward-compatible alias for [buildBotConnectGuide].
+  String buildBotConnectCommand(BotAccount bot) => buildBotConnectGuide(bot);
 
   /// Calls `GET /v1/bots` in live mode and reports Bot connectivity status.
   Future<void> refreshBotConnectivity({String? targetBotId}) async {

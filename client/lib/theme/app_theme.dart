@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 
 /// Modern Pure Light design tokens locked to `docs/PRODUCT_AND_UI_SPEC.md`
@@ -58,21 +59,76 @@ abstract final class AppBreakpoints {
 }
 
 abstract final class AppTypography {
-  /// Native system CJK sans-serif stack with zero external network font loads.
-  static const List<String> systemCjkFallbacks = <String>[
-    'SF Pro Text',
-    'PingFang SC',
+  /// Windows fallback stack after primary `Microsoft YaHei`.
+  static const List<String> windowsFallbacks = <String>[
+    'Segoe UI',
     'Microsoft YaHei UI',
+    'Noto Sans CJK SC',
+    'sans-serif',
+  ];
+
+  /// Apple (macOS/iOS) fallback stack after primary `PingFang SC`.
+  static const List<String> appleFallbacks = <String>[
+    'SF Pro Text',
+    'Hiragino Sans GB',
+    'sans-serif',
+  ];
+
+  /// Native system CJK sans-serif stack with zero external network font loads.
+  /// Keeps `Microsoft YaHei` ahead of `Microsoft YaHei UI` for balanced CJK metrics.
+  static const List<String> systemCjkFallbacks = <String>[
+    'PingFang SC',
+    'SF Pro Text',
     'Microsoft YaHei',
+    'Microsoft YaHei UI',
     'Noto Sans CJK SC',
     'Segoe UI',
     'sans-serif',
   ];
 
+  static String? primaryFontFamily({
+    TargetPlatform? platform,
+    bool isWeb = kIsWeb,
+  }) {
+    if (isWeb) return null;
+    final effectivePlatform = platform ?? defaultTargetPlatform;
+    switch (effectivePlatform) {
+      case TargetPlatform.windows:
+        return 'Microsoft YaHei';
+      case TargetPlatform.macOS:
+      case TargetPlatform.iOS:
+        return 'PingFang SC';
+      case TargetPlatform.android:
+      case TargetPlatform.linux:
+      case TargetPlatform.fuchsia:
+        return null;
+    }
+  }
+
+  static List<String> fallbackFontFamilies({
+    TargetPlatform? platform,
+    bool isWeb = kIsWeb,
+  }) {
+    if (isWeb) return systemCjkFallbacks;
+    final effectivePlatform = platform ?? defaultTargetPlatform;
+    switch (effectivePlatform) {
+      case TargetPlatform.windows:
+        return windowsFallbacks;
+      case TargetPlatform.macOS:
+      case TargetPlatform.iOS:
+        return appleFallbacks;
+      case TargetPlatform.android:
+      case TargetPlatform.linux:
+      case TargetPlatform.fuchsia:
+        return systemCjkFallbacks;
+    }
+  }
+
   static const TextStyle tabularTime = TextStyle(
     fontSize: 11,
     fontWeight: FontWeight.w500,
     color: AppColors.textMuted,
+    letterSpacing: 0,
     fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
     fontFamilyFallback: systemCjkFallbacks,
   );
@@ -84,11 +140,48 @@ class AppTheme {
   static const Color _textSecondary = Color(0xFF6B7280);
   static const Color _textMuted = Color(0xFF9CA3AF);
 
-  static ThemeData light() {
-    final baseTextTheme = ThemeData.light().textTheme.apply(
+  static TextStyle? _normalizeTextStyle(TextStyle? style) {
+    return style?.copyWith(letterSpacing: 0);
+  }
+
+  static ThemeData light({TargetPlatform? platform}) {
+    final effectivePlatform = platform ?? defaultTargetPlatform;
+    final primaryFont = AppTypography.primaryFontFamily(
+      platform: effectivePlatform,
+    );
+    final fallbacks = AppTypography.fallbackFontFamilies(
+      platform: effectivePlatform,
+    );
+
+    final rawTextTheme = ThemeData(
+      useMaterial3: true,
+      brightness: Brightness.light,
+      platform: effectivePlatform,
+      fontFamily: primaryFont,
+      fontFamilyFallback: fallbacks,
+    ).textTheme.apply(
       bodyColor: AppColors.textPrimary,
       displayColor: AppColors.textPrimary,
-      fontFamilyFallback: AppTypography.systemCjkFallbacks,
+      fontFamily: primaryFont,
+      fontFamilyFallback: fallbacks,
+    );
+
+    final baseTextTheme = TextTheme(
+      displayLarge: _normalizeTextStyle(rawTextTheme.displayLarge),
+      displayMedium: _normalizeTextStyle(rawTextTheme.displayMedium),
+      displaySmall: _normalizeTextStyle(rawTextTheme.displaySmall),
+      headlineLarge: _normalizeTextStyle(rawTextTheme.headlineLarge),
+      headlineMedium: _normalizeTextStyle(rawTextTheme.headlineMedium),
+      headlineSmall: _normalizeTextStyle(rawTextTheme.headlineSmall),
+      titleLarge: _normalizeTextStyle(rawTextTheme.titleLarge),
+      titleMedium: _normalizeTextStyle(rawTextTheme.titleMedium),
+      titleSmall: _normalizeTextStyle(rawTextTheme.titleSmall),
+      bodyLarge: _normalizeTextStyle(rawTextTheme.bodyLarge),
+      bodyMedium: _normalizeTextStyle(rawTextTheme.bodyMedium),
+      bodySmall: _normalizeTextStyle(rawTextTheme.bodySmall),
+      labelLarge: _normalizeTextStyle(rawTextTheme.labelLarge),
+      labelMedium: _normalizeTextStyle(rawTextTheme.labelMedium),
+      labelSmall: _normalizeTextStyle(rawTextTheme.labelSmall),
     );
 
     final softBorder = OutlineInputBorder(
@@ -107,6 +200,9 @@ class AppTheme {
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.light,
+      platform: effectivePlatform,
+      fontFamily: primaryFont,
+      fontFamilyFallback: fallbacks,
       scaffoldBackgroundColor: AppColors.bgChatCanvas,
       colorScheme: const ColorScheme.light(
         primary: AppColors.bubbleSelf,

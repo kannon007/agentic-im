@@ -27,9 +27,10 @@ Future<void> showKeySetupDialog(BuildContext context, AppStore store) async {
         final desc = target.isDelegation
             ? '受上方权限开关与白名单约束，不可用于批准确认卡或改密：'
             : '平台不限制运行位置与接入方式，你的程序凭下方密钥即可接入：';
+        final serverUrl = store.apiClient.baseUrl;
         final codeLines = target.isDelegation
-            ? '接入节点:       按实际部署填写\nDelegation Key: $shown'
-            : '接入节点: 按实际部署填写\nBot ID:   ${bot?.botId ?? ''}\nBot Key:  $shown';
+            ? '接入节点:       $serverUrl\nDelegation Key: $shown'
+            : '接入节点: $serverUrl\nBot ID:   ${bot?.botId ?? ''}\nBot Key:  $shown';
 
         return ProtoDialogShell(
           maxWidth: 400,
@@ -105,8 +106,10 @@ Future<void> showKeySetupDialog(BuildContext context, AppStore store) async {
                 ),
               ),
               const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                runSpacing: 8,
                 children: [
                   if (store.confirmRotateKey)
                     ElevatedButton(
@@ -122,7 +125,16 @@ Future<void> showKeySetupDialog(BuildContext context, AppStore store) async {
                       onPressed: store.rotateActiveKey,
                       child: const Text('重置密钥'),
                     ),
-                  const SizedBox(width: 8),
+                  if (!target.isDelegation && bot != null)
+                    OutlinedButton(
+                      onPressed: () => unawaited(
+                        store.copyWithToast(
+                          store.buildBotConnectGuide(bot),
+                          '已复制接入指南 Markdown（${bot.botId}），可粘贴给 Codex 等桌面 Agent',
+                        ),
+                      ),
+                      child: const Text('复制接入指南'),
+                    ),
                   ElevatedButton(
                     onPressed: () => unawaited(
                       store.copyWithToast(raw, '已复制密钥到剪贴板'),

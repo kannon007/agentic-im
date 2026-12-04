@@ -18,6 +18,7 @@ import '../widgets/bot_and_app_dialogs.dart';
 import '../widgets/http_safe_selection_area.dart';
 import '../widgets/proto_modal.dart';
 import 'media_viewer.dart';
+import 'stream_text_sanitizer.dart';
 import 'zero_exfil_markdown_text.dart';
 
 part 'chat_message_row.dart';
