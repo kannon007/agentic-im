@@ -389,6 +389,21 @@ extension AppStoreBots on AppStore {
     );
   }
 
+  /// Copies the Bot onboarding Markdown guide and shows a key-aware toast.
+  Future<void> copyBotConnectGuide(BotAccount bot) {
+    final guide = buildBotConnectGuide(bot);
+    if (bot.botKey.trim().isNotEmpty) {
+      return copyWithToast(
+        guide,
+        '已复制接入指南 Markdown（含密钥，请保存到环境变量 OPENIM_BOT_KEY）',
+      );
+    }
+    return copyWithToast(
+      guide,
+      '已复制接入指南 Markdown（未缓存明文密钥，可点「管理密钥 → 重置密钥」获取）',
+    );
+  }
+
   /// Backward-compatible alias for [buildBotConnectGuide].
   String buildBotConnectCommand(BotAccount bot) => buildBotConnectGuide(bot);
 

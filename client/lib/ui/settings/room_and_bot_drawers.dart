@@ -8,6 +8,7 @@ import '../../state/app_store.dart';
 import '../../theme/app_theme.dart';
 import '../widgets/avatar_badge.dart';
 import '../widgets/bot_and_app_dialogs.dart';
+import '../widgets/bot_connect_guide_dialog.dart';
 import '../widgets/http_safe_selection_area.dart';
 import '../widgets/proto_modal.dart';
 

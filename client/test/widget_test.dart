@@ -699,15 +699,32 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('刷新连通状态'), findsOneWidget);
-    expect(find.text('一键复制接入指南'), findsWidgets);
+    expect(find.text('接入指南'), findsWidgets);
     expect(find.text('连通诊断'), findsWidgets);
 
     final firstBot = store.myBots.first;
     final guide = store.buildBotConnectGuide(firstBot);
     expect(guide, contains('# AgenticIM Bot 接入指南（${firstBot.name}）'));
     expect(guide, contains('`${firstBot.botId}`'));
+    expect(guide, contains(firstBot.botKey));
+    expect(guide, contains('export OPENIM_BOT_KEY="${firstBot.botKey}"'));
+    expect(guide, contains('SetEnvironmentVariable("OPENIM_BOT_KEY"'));
     expect(guide, contains('ws://127.0.0.1:8090/v1/ws?workspace_id=ws_default'));
-    expect(guide, contains('agentic-bridge daemon'));
+    expect(
+      guide,
+      contains(
+        'https://github.com/kannon007/agentic-im/releases/latest/download/agentic-im-bridge-macos-arm64.tar.gz',
+      ),
+    );
+    expect(
+      guide,
+      contains(
+        'https://github.com/kannon007/agentic-im/releases/latest/download/agentic-im-bridge-windows-amd64.zip',
+      ),
+    );
+    expect(guide, isNot(contains('git clone')));
+    expect(guide, isNot(contains('go build')));
+    expect(guide, contains('./agentic-bridge daemon'));
     expect(guide, contains('/v1/rooms/{roomId}/events'));
     expect(guide, contains('/v1/bots/${firstBot.botId}/ack'));
     expect(guide, contains('is_owner == false'));
@@ -715,9 +732,21 @@ void main() {
     final keylessGuide = store.buildBotConnectGuide(firstBot.copyWith(botKey: ''));
     expect(keylessGuide, contains('<YOUR_BOT_KEY>'));
 
-    await tester.tap(find.text('一键复制接入指南').first);
+    await tester.tap(find.text('接入指南').first);
+    await tester.pumpAndSettle();
+    expect(find.text('${firstBot.name} · 接入指南'), findsOneWidget);
+    expect(find.text('一键复制给 Agent'), findsOneWidget);
+    expect(
+      find.textContaining('# AgenticIM Bot 接入指南（${firstBot.name}）'),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.text('一键复制给 Agent'));
     await tester.pumpAndSettle();
     expect(find.textContaining('已复制接入指南 Markdown'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
 
     await tester.tap(find.text('连通诊断').first);
     await tester.pumpAndSettle();

@@ -165,7 +165,7 @@ func BuildTurnPrompt(tc TurnContext) string {
 		b.WriteString("<open_im_task_api>\n")
 		fmt.Fprintf(&b, "Local room-scoped callback server (use Authorization: Bearer $OPENIM_TASK_TOKEN):\n")
 		fmt.Fprintf(&b, "- Ask owner approval card (blocks until answered): POST %s/task/ask-approval\n", tc.TaskAPIURL)
-		fmt.Fprintf(&b, "- Upload generated file to this room: POST %s/task/upload\n", tc.TaskAPIURL)
+		fmt.Fprintf(&b, "- Upload generated image/file to this room (required so chat users can see local files; defaults to replying to current seq): POST %s/task/upload\n", tc.TaskAPIURL)
 		fmt.Fprintf(&b, "- Read/write authorized room app entities: GET/POST %s/task/apps/{appId}/entities\n", tc.TaskAPIURL)
 		fmt.Fprintf(&b, "- Send inline interactive A2UI message to this room: POST %s/task/send-a2ui\n", tc.TaskAPIURL)
 		fmt.Fprintf(&b, "- Update inline A2UI message data in place: PATCH %s/task/events/{seq}/a2ui-data\n", tc.TaskAPIURL)

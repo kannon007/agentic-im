@@ -6,6 +6,7 @@ import '../../icons/linear_icons.dart';
 import '../../models/im_models.dart';
 import '../../state/app_store.dart';
 import '../../theme/app_theme.dart';
+import 'bot_connect_guide_dialog.dart';
 import 'proto_modal.dart';
 
 /// Shows the masked/revealed Bot Key or Delegation Key dialog with 2-step rotation.
@@ -128,12 +129,9 @@ Future<void> showKeySetupDialog(BuildContext context, AppStore store) async {
                   if (!target.isDelegation && bot != null)
                     OutlinedButton(
                       onPressed: () => unawaited(
-                        store.copyWithToast(
-                          store.buildBotConnectGuide(bot),
-                          '已复制接入指南 Markdown（${bot.botId}），可粘贴给 Codex 等桌面 Agent',
-                        ),
+                        showBotConnectGuideDialog(context, store, bot.botId),
                       ),
-                      child: const Text('复制接入指南'),
+                      child: const Text('接入指南'),
                     ),
                   ElevatedButton(
                     onPressed: () => unawaited(

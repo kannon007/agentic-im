@@ -11,6 +11,7 @@ import (
 	"github.com/kannon007/agentic-im/bridges/agentic-bridge/internal/adapter"
 	"github.com/kannon007/agentic-im/bridges/agentic-bridge/internal/imclient"
 	"github.com/kannon007/agentic-im/bridges/agentic-bridge/internal/protocol"
+	"github.com/kannon007/agentic-im/bridges/agentic-bridge/internal/taskapi"
 )
 
 const noReplySentinel = "[NO_REPLY]"
@@ -132,10 +133,16 @@ func (d *Daemon) executeMentionTurn(parentCtx context.Context, task queuedTask) 
 		d.unregisterStream(streamID)
 	}()
 
+	allowStream := deliv.IsMentioned && !isA2UIAction
+
 	var taskToken string
 	var taskURL string
 	if d.taskAPI != nil {
-		tok, unreg, tErr := d.taskAPI.RegisterTurn(turnCtx, roomID, d.cfg.BotID)
+		meta := taskapi.TurnMeta{ReplyToSeq: replySeq}
+		if allowStream {
+			meta.StreamID = streamID
+		}
+		tok, unreg, tErr := d.taskAPI.RegisterTurnWithMeta(turnCtx, roomID, d.cfg.BotID, meta)
 		if tErr == nil {
 			taskToken = tok
 			taskURL = d.taskAPI.URL()
@@ -189,7 +196,6 @@ func (d *Daemon) executeMentionTurn(parentCtx context.Context, task queuedTask) 
 	// Manage live WS stream updates + 6s keepalive heartbeat to prevent 15s client expiry.
 	// Suppress live stream placeholder bubbles when !deliv.IsMentioned (passive all-message listener)
 	// or during a2ui.message_action turns so button clicks update cards silently without flashing a bubble.
-	allowStream := deliv.IsMentioned && !isA2UIAction
 	startTime := time.Now()
 	var streamMu sync.Mutex
 	curStatus := "正在调用本地助手处理..."

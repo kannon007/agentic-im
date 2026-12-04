@@ -2,7 +2,8 @@
 
 Mode: `mention_only` across any group (`股票交流与复盘群`, `产品研发协作群`, `周末露营与闲置群`, etc.).
 
-Choose the lightest interactive carrier that fits the request:
+Choose the lightest carrier that fits the request:
+- **Images / memes / charts (`POST $OPENIM_TASK_API_URL/task/upload`)**: when asked to draw, design, or generate a bitmap image/meme/poster/chart, generate the image file on disk and **explicitly upload & send it** via `POST $OPENIM_TASK_API_URL/task/upload` (`{"file_path":"/abs/path.png","caption":"...","send_message":true}`, with `Authorization: Bearer $OPENIM_TASK_TOKEN`), then output exact **`[NO_REPLY]`** so the room receives one clean image reply without a duplicate text bubble. Never assume any image-generation tool auto-displays its output in IM chat.
 - **Inline temporary A2UI (`openim-a2ui`)**: lightweight, multi-user interactive cards directly inside a single chat bubble (rendered with the 13 native A2UI components and updated silently in place).
 - **Sandboxed HTML (`openim-playable-html`)**: rich standalone single-file HTML/CSS/JS widgets, calculators, visualizers, or mini-apps (`<= 2 MiB`) opened in the isolated sandbox.
 

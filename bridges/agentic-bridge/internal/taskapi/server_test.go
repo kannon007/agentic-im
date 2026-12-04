@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/kannon007/agentic-im/bridges/agentic-bridge/internal/imclient"
@@ -385,5 +387,116 @@ func TestTaskAPIUpsertAppEntityConflictAndPreservesTTL(t *testing.T) {
 	_ = cresp.Body.Close()
 	if cresp.StatusCode != http.StatusConflict {
 		t.Fatalf("expected 409 propagated from upstream, got %d: %+v", cresp.StatusCode, conflictOut)
+	}
+}
+
+func TestTaskAPIUploadImageWithReplyAndStreamClose(t *testing.T) {
+	var posted []imclient.PostMessageRequest
+	var uploadSeq int64 = 100
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/rooms/room_locked/artifacts":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"artifact_id":  "art_img_1",
+				"room_id":      "room_locked",
+				"filename":     "meme.png",
+				"content_type": "image/png",
+				"size":         16,
+				"url":          "/v1/rooms/room_locked/artifacts/art_img_1",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/rooms/room_locked/events":
+			var req imclient.PostMessageRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			posted = append(posted, req)
+			uploadSeq++
+			_ = json.NewEncoder(w).Encode(imclient.PostMessageResponse{
+				Events: []imclient.RoomEvent{{RoomID: "room_locked", Seq: uploadSeq, Kind: imclient.EventChatMessage}},
+			})
+		default:
+			t.Errorf("unexpected upstream request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+
+	imgPath := filepath.Join(t.TempDir(), "meme.png")
+	// Minimal valid PNG header bytes.
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0, 0, 0, 0, 0}
+	if err := os.WriteFile(imgPath, pngBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cli := imclient.NewClient(upstream.URL, "oim_bot_secret", "ws_test", "bot_1", upstream.Client())
+	srv, err := taskapi.Start(cli)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	tok, unreg, err := srv.RegisterTurnWithMeta(context.Background(), "room_locked", "bot_1", taskapi.TurnMeta{
+		ReplyToSeq: 74,
+		StreamID:   "stream-bot-74-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unreg()
+
+	// 1. First upload inherits reply_to_seq=74 and consumes streamID.
+	body1, _ := json.Marshal(map[string]any{
+		"file_path":    imgPath,
+		"caption":      "送你一只猫猫！",
+		"send_message": true,
+	})
+	req1, _ := http.NewRequest(http.MethodPost, srv.URL()+"/task/upload", bytes.NewReader(body1))
+	req1.Header.Set("Authorization", "Bearer "+tok)
+	req1.Header.Set("Content-Type", "application/json")
+	resp1, err := http.DefaultClient.Do(req1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out1 map[string]any
+	_ = json.NewDecoder(resp1.Body).Decode(&out1)
+	_ = resp1.Body.Close()
+	if resp1.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 from /task/upload, got %d: %+v", resp1.StatusCode, out1)
+	}
+	if out1["seq"] != float64(101) {
+		t.Fatalf("expected seq=101 in response, got %+v", out1)
+	}
+
+	// 2. Second upload in the same turn must not reuse streamID and respects explicit reply_to_seq=0.
+	body2, _ := json.Marshal(map[string]any{
+		"file_path":    imgPath,
+		"caption":      "再来一张",
+		"reply_to_seq": 0,
+		"send_message": true,
+	})
+	req2, _ := http.NewRequest(http.MethodPost, srv.URL()+"/task/upload", bytes.NewReader(body2))
+	req2.Header.Set("Authorization", "Bearer "+tok)
+	req2.Header.Set("Content-Type", "application/json")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 from second /task/upload, got %d", resp2.StatusCode)
+	}
+
+	if len(posted) != 2 {
+		t.Fatalf("expected 2 posted messages, got %d", len(posted))
+	}
+	if posted[0].ClosesStreamID != "stream-bot-74-1" || posted[0].ReplyToSeq == nil || *posted[0].ReplyToSeq != 74 {
+		t.Fatalf("unexpected first posted message: %+v", posted[0])
+	}
+	att, _ := posted[0].Payload["attachment"].(map[string]any)
+	if att["media_kind"] != "image" || att["artifact_id"] != "art_img_1" {
+		t.Fatalf("expected image attachment, got %+v", att)
+	}
+	if posted[1].ClosesStreamID != "" || posted[1].ReplyToSeq != nil {
+		t.Fatalf("expected empty ClosesStreamID and nil ReplyToSeq on second upload, got %+v", posted[1])
 	}
 }

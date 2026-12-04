@@ -24,12 +24,32 @@ import (
 
 const maxUploadBytes = 10 << 20 // 10 MiB
 
+type TurnMeta struct {
+	ReplyToSeq int64
+	StreamID   string
+}
+
 type TurnRegistration struct {
-	Token  string
-	RoomID string
-	BotID  string
-	Ctx    context.Context
-	CardCh chan imclient.RoomEvent
+	Token      string
+	RoomID     string
+	BotID      string
+	ReplyToSeq int64
+	Ctx        context.Context
+	CardCh     chan imclient.RoomEvent
+
+	streamMu     sync.Mutex
+	streamID     string
+	streamClosed bool
+}
+
+func (r *TurnRegistration) consumeStreamID() string {
+	r.streamMu.Lock()
+	defer r.streamMu.Unlock()
+	if r.streamClosed || r.streamID == "" {
+		return ""
+	}
+	r.streamClosed = true
+	return r.streamID
 }
 
 // Server exposes a loopback-only single-turn HTTP callback API so spawned desktop agent
@@ -93,17 +113,23 @@ func (s *Server) Close() error {
 }
 
 func (s *Server) RegisterTurn(ctx context.Context, roomID, botID string) (string, func(), error) {
+	return s.RegisterTurnWithMeta(ctx, roomID, botID, TurnMeta{})
+}
+
+func (s *Server) RegisterTurnWithMeta(ctx context.Context, roomID, botID string, meta TurnMeta) (string, func(), error) {
 	var raw [24]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", nil, err
 	}
 	tok := "oim_task_" + hex.EncodeToString(raw[:])
 	reg := &TurnRegistration{
-		Token:  tok,
-		RoomID: roomID,
-		BotID:  botID,
-		Ctx:    ctx,
-		CardCh: make(chan imclient.RoomEvent, 8),
+		Token:      tok,
+		RoomID:     roomID,
+		BotID:      botID,
+		ReplyToSeq: meta.ReplyToSeq,
+		Ctx:        ctx,
+		CardCh:     make(chan imclient.RoomEvent, 8),
+		streamID:   strings.TrimSpace(meta.StreamID),
 	}
 	s.mu.Lock()
 	s.turns[tok] = reg
@@ -268,6 +294,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, reg *TurnR
 		Filename    string `json:"filename"`
 		ContentType string `json:"content_type"`
 		Caption     string `json:"caption"`
+		ReplyToSeq  *int64 `json:"reply_to_seq"`
 		SendMessage *bool  `json:"send_message"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
@@ -346,10 +373,22 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, reg *TurnR
 			att["title"] = up.Filename
 			att["aspect_ratio"] = 1.6
 		}
+		var replyPtr *int64
+		if req.ReplyToSeq != nil {
+			if *req.ReplyToSeq > 0 {
+				v := *req.ReplyToSeq
+				replyPtr = &v
+			}
+		} else if reg.ReplyToSeq > 0 {
+			v := reg.ReplyToSeq
+			replyPtr = &v
+		}
 		msgResp, err = s.client.PostMessage(reg.Ctx, reg.RoomID, imclient.PostMessageRequest{
-			Text:     caption,
-			HopCount: 1,
-			Payload:  map[string]any{"attachment": att},
+			ClosesStreamID: reg.consumeStreamID(),
+			ReplyToSeq:     replyPtr,
+			Text:           caption,
+			HopCount:       1,
+			Payload:        map[string]any{"attachment": att},
 		})
 		if err != nil {
 			writeUpstreamError(w, err)
@@ -357,12 +396,16 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, reg *TurnR
 		}
 	}
 
-	writeJSON(w, http.StatusCreated, map[string]any{
+	out := map[string]any{
 		"room_id":  reg.RoomID,
 		"artifact": up,
 		"sent":     sendMsg,
 		"events":   msgResp.Events,
-	})
+	}
+	if len(msgResp.Events) > 0 {
+		out["seq"] = msgResp.Events[0].Seq
+	}
+	writeJSON(w, http.StatusCreated, out)
 }
 
 func (s *Server) handleGetAppEntities(w http.ResponseWriter, r *http.Request, reg *TurnRegistration) {
@@ -506,11 +549,12 @@ func (s *Server) handleSendA2UI(w http.ResponseWriter, r *http.Request, reg *Tur
 
 	// Strictly bound to reg.RoomID (any caller-supplied room_id is ignored).
 	msgResp, err := s.client.PostMessage(reg.Ctx, reg.RoomID, imclient.PostMessageRequest{
-		ClientMsgID: strings.TrimSpace(req.ClientMsgID),
-		ReplyToSeq:  req.ReplyToSeq,
-		Text:        strings.TrimSpace(req.Text),
-		HopCount:    1,
-		A2UI:        a2ui,
+		ClientMsgID:    strings.TrimSpace(req.ClientMsgID),
+		ClosesStreamID: reg.consumeStreamID(),
+		ReplyToSeq:     req.ReplyToSeq,
+		Text:           strings.TrimSpace(req.Text),
+		HopCount:       1,
+		A2UI:           a2ui,
 	})
 	if err != nil {
 		writeUpstreamError(w, err)
